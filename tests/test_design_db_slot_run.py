@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-SPIRE = Path(__file__).resolve().parents[2] / "spire-hdl-autoproof"          # sibling checkout (lean-gated-design-db)
+SPIRE = Path(__file__).resolve().parents[1] / "deps" / "spire-hdl"
 HELPERS = SPIRE / "testing" / "design_db"
 requires_lean = pytest.mark.skipif(
     not (HELPERS / "lean_matmul_helper.py").exists() or shutil.which("lake") is None,
