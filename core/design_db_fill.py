@@ -53,7 +53,7 @@ class FillReport:
     runs_root: Optional[str] = None
     backend: str = "react"
     flow: str = "eval"
-    audit: Dict[str, Dict[str, str]] = field(default_factory=dict)   # direct flow: post-run re-check per admitted design
+    audit: Dict[str, Dict[str, str]] = field(default_factory=dict)   # direct flow: trusted promotion verdicts
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
@@ -160,7 +160,7 @@ def _harvest_candidates(runs_root: Path) -> List[Path]:
 
 def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: str = "react", flow: str = "eval",
               wall_clock_min: float = 10.0, source: str = "agent:rtl-slot", work_root: Optional[Path] = None,
-              opencode_bin: str = "opencode",
+              opencode_bin: str = "opencode", mode: str = "single-container",
               objective: str = "area", cost_metric: Optional[str] = None,
               module_name: Optional[str] = None, total_runs: int = 1, max_steps: int = 12,
               max_concurrent: int = 1, language: str = "spirehdl",
@@ -175,7 +175,7 @@ def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: s
         if backend != "opencode":
             raise DesignDBError("flow 'direct' needs backend 'opencode' (the react agent has no shell for spire db)")
         return _fill_slot_direct(spec_key, model=model, db=db, wall_clock_min=wall_clock_min, source=source,
-                                 work_root=work_root, opencode_bin=opencode_bin)
+                                 work_root=work_root, opencode_bin=opencode_bin, mode=mode)
     if backend != "react":
         raise DesignDBError("backend 'opencode' with flow 'eval' is not implemented yet; use flow 'direct'")
 
@@ -261,14 +261,15 @@ def rtlscout_fill(spec_key: str, db_root: Optional[Any] = None, objective: str =
 
 
 def _fill_slot_direct(spec_key: str, *, model: str, db: Optional[Any], wall_clock_min: float, source: str,
-                      work_root: Optional[Path], opencode_bin: str) -> FillReport:
+                      work_root: Optional[Path], opencode_bin: str, mode: str) -> FillReport:
     """`--flow direct`: one OpenCode agent works on the slot itself (no benchmark, no ./evaluate_design);
-    it inserts through the gate during the run, and every admission is re-audited afterwards."""
+    it proposes in a disposable DB, then the trusted host promotes through Spire's gate."""
     from core.design_db_slot_run import run_slot_agent
     r = run_slot_agent(spec_key, model=model, db=db, wall_clock_min=wall_clock_min, source=source,
-                       work_root=work_root, opencode_bin=opencode_bin)
+                       work_root=work_root, opencode_bin=opencode_bin, mode=mode)
     errors = [] if r.returncode in (0, 124) else [f"opencode exited {r.returncode}"]
     if r.timed_out:
-        errors.append("wall clock reached (agent terminated; admissions kept)")
-    return FillReport(spec_key=spec_key, admitted=list(r.admitted), attempted=len(r.admitted), errors=errors,
+        errors.append("wall clock reached (agent terminated; submitted candidates still gated)")
+    rejected = sum(v["verdict"] == "FAIL" for v in r.audit.values())
+    return FillReport(spec_key=spec_key, admitted=list(r.admitted), attempted=len(r.audit), rejected=rejected, errors=errors,
                       runs_root=r.workdir, backend="opencode", flow="direct", audit=dict(r.audit))

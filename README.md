@@ -294,25 +294,27 @@ to all admitted designs). An example report (sat_mac4_par, GLM-5.2) is checked i
 
 ### Filling a slot (`rtlscout_cli.py fill-slot`)
 
+See [README_fill_slot_direct.md](README_fill_slot_direct.md) for the direct OpenCode flow, sandbox
+boundaries, and the relationship between candidate submission and the authoritative Spire gate.
+
 One command fills **one slot** with verified candidates; two axes select how:
 
 | | `--flow eval` | `--flow direct` |
 |---|---|---|
 | `--agent-backend react` (default) | slot → ephemeral benchmark → `run_multirun(reeval=True)` → every passing candidate through Spire's gate. Today's behaviour (this command was called `fill-db`; candidates default to `--language spirehdl` now). | – (the react agent has no shell for `spire db`) |
-| `--agent-backend opencode` | not implemented yet | **slot-first**: the agent works on the slot itself — `AGENTS.md` rendered from `golden.v` / `spec.json` / `starting_point.py` / the frozen oracle, the design-DB skills provisioned (incl. `design-db-lean-proof` / `design-db-lean-spec` for Lean-gated slots), `spire db verify` its only feedback, `spire db insert` its only write path, no `./evaluate_design`. Default flow for opencode. |
+| `--agent-backend opencode` | not implemented yet | **slot-first**: the agent works in a disposable, slot-only DB — `spire db verify` provides feedback and `spire db insert` records proposals. After the sandbox stops, the trusted host promotes only `design.py` + `Proof.lean` through the real Spire gate, which regenerates all derived artifacts. No `./evaluate_design`; default flow for opencode. |
 
 ```bash
 python rtlscout_cli.py fill-slot --slot mmac --model openrouter:z-ai/glm-5.2                       # react, eval
 python rtlscout_cli.py fill-slot --slot mmac --model openrouter:z-ai/glm-5.2 \
-    --agent-backend opencode --wall-clock-min 20 [--source agent:rtl-slot] [--work-root runs/x]    # opencode, direct
+    --agent-backend opencode --wall-clock-min 20 [--mode orchestrated] \
+    [--source agent:rtl-slot] [--work-root runs/x]                                               # opencode, direct
 ```
 
-In the direct flow, when the wall clock ends every design admitted during the run is **re-checked
-against the slot's frozen oracle in a fresh gate call** (`audit` in the report and in
-`<work-root>/slot_run_report.json`). This is the slot-flow analogue of `reeval`: a shell agent with a
-writable DB could bypass the gate, so recorded admissions are audited, never trusted. On a Lean-gated
-slot the audit re-runs `lake build` and the axiom check on the stored proof. Single-container only for
-now; the provider key comes from the environment or `.env`.
+The real DB is never mounted writable in the agent sandbox. `single-container` is the convenient
+default; `--mode orchestrated` runs the agent in a fresh Docker container. In either mode, candidate
+DB state is untrusted: the host reads only submitted source/proof files and calls `insert_design`
+against the real DB. Promotion verdicts are recorded in `<work-root>/slot_run_report.json`.
 
 ### Non-agentic tools (scorer)
 

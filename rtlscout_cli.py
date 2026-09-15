@@ -44,7 +44,7 @@ def main(argv=None) -> int:
     f.add_argument("--flow", choices=("eval", "direct"), default=None,
                    help="how the slot is framed: eval = ephemeral benchmark scored by ./evaluate_design "
                         "(default for react); direct = the agent works on the slot itself with spire db "
-                        "verify/insert, admissions re-audited afterwards (opencode only; its default)")
+                        "verify/insert in a disposable DB, then trusted promotion (opencode default)")
     f.add_argument("--objective", default="area", help="[eval] selection objective driving the campaign")
     f.add_argument("--cost-metric", default=None, help="[eval] override the campaign cost metric")
     f.add_argument("--runs", type=int, default=1, help="[eval] campaign runs")
@@ -57,6 +57,8 @@ def main(argv=None) -> int:
     f.add_argument("--source", default="agent:rtl-slot", help="[direct] provenance tag the agent must insert with")
     f.add_argument("--work-root", default=None, help="[direct] run directory (default: runs/slot_<key>_<time>)")
     f.add_argument("--opencode", default="opencode", help="[direct] opencode executable")
+    f.add_argument("--mode", choices=("single-container", "orchestrated"), default="single-container",
+                   help="[direct] run locally or in a fresh Docker container")
 
     s = sub.add_parser("db-score", help="measure per-technology PPA on stored designs and "
                                         "annotate the DB (or --dry-run to just print numbers)")
@@ -95,7 +97,8 @@ def main(argv=None) -> int:
                                objective=args.objective, cost_metric=args.cost_metric, module_name=args.module_name,
                                total_runs=args.runs, max_steps=args.max_steps, language=args.language,
                                keep_runs=args.keep_runs, wall_clock_min=args.wall_clock_min, source=args.source,
-                               work_root=Path(args.work_root) if args.work_root else None, opencode_bin=args.opencode)
+                               work_root=Path(args.work_root) if args.work_root else None, opencode_bin=args.opencode,
+                               mode=args.mode)
         except DesignDBError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

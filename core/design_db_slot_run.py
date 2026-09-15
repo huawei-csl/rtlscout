@@ -1,10 +1,9 @@
-"""Slot-first OpenCode run: one agent, one design-DB slot — no benchmark folder, no ./evaluate_design.
+"""Slot-first OpenCode run: an agent proposes in a disposable DB; the trusted host promotes.
 
-The agent is handed the slot (golden.v, spec.json, starting_point.py, the frozen oracle, any Lean
-spec layers) plus the design-DB skills; `spire db verify` is its only feedback and `spire db insert`
-its only write path. When the wall clock ends, every design admitted during the run is re-checked
-against the slot's frozen oracle in a fresh gate call (the slot-flow analogue of `reeval`: a shell
-agent with a writable DB could bypass the gate, so recorded admissions are audited, never trusted).
+The agent sees a slot-only copy of the design DB and may verify/insert candidates there. It never
+needs write access to the real DB. After the sandbox stops, the host sends each proposed
+``design.py`` and ``Proof.lean`` through Spire's real insert gate. Failed candidates leave no state
+to repair, and the gate regenerates every derived artifact from the submitted source.
 
 Direction note: RTLScout imports Spire (`spire.design_db`); Spire never imports RTLScout back.
 """
@@ -13,13 +12,14 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from spire.design_db import DesignDB, DesignDBError, check_design
+from spire.design_db import DesignDB, DesignDBError, insert_design
 from spire.design_db.verify import VerificationError
 
 from core.design_db_skills import provision_design_db_skills
@@ -36,8 +36,8 @@ class SlotRunReport:
     returncode: int = 0
     timed_out: bool = False
     duration_s: float = 0.0
-    admitted: List[str] = field(default_factory=list)          # design ids admitted during the run
-    audit: Dict[str, Dict[str, str]] = field(default_factory=dict)  # design id -> {verdict, reason}
+    admitted: List[str] = field(default_factory=list)          # IDs promoted into the real DB
+    audit: Dict[str, Dict[str, str]] = field(default_factory=dict)  # promotion verdicts
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
@@ -100,16 +100,16 @@ the proof, never the frozen files. A nicer spec formulation can be added with `a
     return f"""# Optimize design-DB slot `{slot_ref}`
 
 You optimize ONE slot of the Spire design DB — a library of verified implementations of the same
-subcircuit. Goal: admit structurally *different*, correct implementations that are cheaper (fewer
-transistors / AIG nodes, lower AIG depth) than what the slot holds. Only **admitted** designs count;
-selection keeps the whole area/delay Pareto set, so several good candidates beat one.
+subcircuit. Goal: propose structurally *different*, correct implementations that are cheaper (fewer
+transistors / AIG nodes, lower AIG depth) than what the slot holds. This is a disposable candidate
+DB; after you stop, the trusted host independently gates your submissions into the real library.
 
 - spec_key: `{spec_key}`
 - slot directory: `{db_root}/v1/{spec_key}/` — `golden.v` (the reference), `spec.json` (port
   contract), `starting_point.py` (the current implementation as spire source, when captured),
   `designs/` (admitted implementations with `metrics.json`)
 - circuit class: {spec.get('class')} · oracle: {oracle}
-- `$SPIREHDL_DB_PATH` is set; every `spire db …` command finds this DB.
+- `$SPIREHDL_DB_PATH` is set to the disposable candidate DB.
 
 ## Interface (must match exactly; the module name is free)
 
@@ -129,13 +129,12 @@ Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `desig
 {lean_block}
 ## Rules
 
-- Work only under `work/` (create it). Slot files are read-only. **Never write into the DB
-  directory by hand** — `spire db insert` is the only write path, and everything you admit is
-  re-verified after the run.
+- Work only under `work/` (create it). **Never write into the candidate DB by hand** — use
+  `spire db insert`; the trusted host regenerates and verifies every submitted design afterward.
 - Do not fabricate metrics; the gate stamps them.
 - `./remaining_time` shows the budget left. Do not stop early; when little time remains, the last
   useful act is one final `spire db insert` of your best passing design.
-- Finish with one short paragraph: the slot and the design_ids you admitted.
+- Finish with one short paragraph: the slot and the candidate design_ids you submitted.
 """
 
 
@@ -158,31 +157,80 @@ def render_slot_opencode_config(model_arg: str, yolo: bool) -> Dict[str, Any]:
                               "tools": {"write": True, "edit": True, "bash": True, "read": True}}}}
 
 
-def audit_admitted(spec_key: str, since_ts: int, *, db: Optional[Any] = None) -> Dict[str, Dict[str, str]]:
-    """Re-run the slot's frozen oracle on every design admitted at or after `since_ts`."""
-    d = DesignDB.open(db)
-    slot = d.slot_dir(spec_key)
-    out: Dict[str, Dict[str, str]] = {}
-    for ddir in sorted(p for p in (slot / "designs").iterdir() if p.is_dir()):
-        prov = d.read_json(ddir / "provenance.json", None)
-        if prov is None or int(prov.get("created", 0)) < since_ts:
-            continue
-        design = ddir / "design.py" if (ddir / "design.py").exists() else ddir / "design.v"
-        proofs = list((ddir / "lean").glob("D*_Proof.lean")) if (ddir / "lean").is_dir() else []
-        try:
-            check_design(spec_key, design, proof=proofs[0] if proofs else None, db=db)
-            out[ddir.name] = {"verdict": "PASS", "reason": ""}
-        except (VerificationError, DesignDBError) as exc:
-            out[ddir.name] = {"verdict": "FAIL", "reason": str(exc).splitlines()[0][:300]}
-    return out
+def _copy_slot_db(real: DesignDB, spec_key: str, root: Path) -> DesignDB:
+    """Make the disposable, slot-only DB exposed to the agent."""
+    shadow = DesignDB(root / "candidate_db")
+    if shadow.root.exists():
+        raise DesignDBError(f"candidate DB already exists: {shadow.root}")
+    shadow.v1.mkdir(parents=True)
+    shutil.copytree(real.slot_dir(spec_key), shadow.slot_dir(spec_key))
+    manifest = real.read_json(real.manifest_path, {"schema": 1, "slots": {}})
+    manifest["slots"] = {n: e for n, e in manifest.get("slots", {}).items()
+                         if e.get("spec_key") == spec_key}
+    shadow.write_json(shadow.manifest_path, manifest)
+    return shadow
+
+
+def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
+                     target_db: DesignDB, provenance: str):
+    """Submit one untrusted DB entry to the target DB's authoritative gate."""
+    if Path(design_id).name != design_id:
+        raise DesignDBError(f"invalid candidate design ID: {design_id!r}")
+    entry = source_db.slot_dir(spec_key) / "designs" / design_id
+    design = entry / "design.py"
+    proofs = list((entry / "lean").glob("D*_Proof.lean"))
+    method = target_db.read_json(target_db.slot_dir(spec_key) / "verification.json", {}).get("method")
+    if not design.is_file():
+        raise DesignDBError("candidate has no design.py source")
+    if any(p.is_symlink() for p in entry.rglob("*")):
+        raise DesignDBError("candidate entries may not contain symlinks")
+    if method == "lean" and len(proofs) != 1:
+        raise DesignDBError("Lean candidate must contain exactly one Proof.lean file")
+    return insert_design(spec_key, design, source=provenance, db=target_db.root,
+                         proof=proofs[0] if proofs else None)
+
+
+def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: DesignDB,
+                          provenance: str) -> tuple[List[str], Dict[str, Dict[str, str]]]:
+    """Submit new entries in creation order, retrying proofs unlocked by admissions."""
+    admitted: List[str] = []
+    audit: Dict[str, Dict[str, str]] = {}
+    source_index = source_db.derive_index(spec_key)
+    target_ids = set(target_db.derive_index(spec_key))
+
+    def order(candidate_id):
+        created = source_index[candidate_id].get("created")
+        return (created if isinstance(created, (int, float)) else float("inf"), candidate_id)
+
+    pending = sorted(set(source_index) - target_ids, key=order)
+    while pending:
+        retry, made_progress = [], False
+        for candidate_id in pending:
+            try:
+                result = submit_candidate(spec_key, candidate_id, source_db=source_db,
+                                          target_db=target_db, provenance=provenance)
+            except (VerificationError, DesignDBError, OSError) as exc:
+                audit[candidate_id] = {"verdict": "FAIL", "reason": str(exc).splitlines()[0][:300]}
+                retry.append(candidate_id)
+            else:
+                audit.pop(candidate_id, None)
+                audit[result.design_id] = {"verdict": "PASS", "reason": ""}
+                if not result.deduped:
+                    admitted.append(result.design_id)
+                    made_progress = True
+        if not made_progress:
+            break
+        pending = retry
+    return admitted, audit
 
 
 def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_clock_min: float = 10,
                    source: str = "agent:rtl-slot", work_root: Optional[Path] = None,
-                   opencode_bin: str = "opencode", kickoff: Optional[str] = None) -> SlotRunReport:
-    """One fresh `opencode run` on one slot (single-container mode), then the post-run audit."""
+                   opencode_bin: str = "opencode", kickoff: Optional[str] = None,
+                   mode: str = "single-container") -> SlotRunReport:
+    """Run one agent against a disposable slot DB, then promote candidates through the real gate."""
     from core.agent_backend import RunLimits
-    from core.sandbox import LocalSandbox, SandboxSpec
+    from core.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox
 
     d = DesignDB.open(db)
     info = _slot_info(d, spec_key)
@@ -193,15 +241,20 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     model_arg = f"{provider}/{model_name}"
 
     workdir = Path(work_root or Path("runs") / f"slot_{spec_key[:10]}_{time.strftime('%Y%m%d-%H%M%S')}").resolve()
+    if workdir.is_relative_to(db_root) or db_root.is_relative_to(workdir):
+        raise DesignDBError("work root and real design DB must not contain one another")
+    candidate_db = _copy_slot_db(d, spec_key, workdir)
     workspace = workdir / "workspace"
     (workspace / "work").mkdir(parents=True, exist_ok=True)
-    (workspace / "AGENTS.md").write_text(render_slot_agents_md(info, spec_key, source=source, db_root=db_root))
-    yolo = os.environ.get("RTLSCOUT_OPENCODE_YOLO") == "1"
+    (workspace / "AGENTS.md").write_text(render_slot_agents_md(
+        info, spec_key, source=source, db_root=candidate_db.root))
+    sandbox = make_agent_sandbox(mode, session_id=workdir.name, work_root=workdir, run_index=0) or LocalSandbox()
+    yolo = os.environ.get("RTLSCOUT_OPENCODE_YOLO") == "1" or not getattr(sandbox, "runs_in_process", True)
     (workspace / "opencode.json").write_text(json.dumps(render_slot_opencode_config(model_arg, yolo), indent=2))
     provision_design_db_skills(workspace)
     write_remaining_time_wrapper(SimpleNamespace(workdir=workdir, workspace=workspace))
 
-    env: Dict[str, str] = {"SPIREHDL_DB_PATH": str(db_root), "HOME": str((workdir / "_ochome").resolve())}
+    env: Dict[str, str] = {"SPIREHDL_DB_PATH": str(candidate_db.root), "HOME": str((workdir / "_ochome").resolve())}
     Path(env["HOME"]).mkdir(exist_ok=True)
     keyvar = _PROVIDER_ENV.get(provider)
     key = os.environ.get(keyvar) if keyvar else None
@@ -220,16 +273,17 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     inner = f'exec {shlex.quote(opencode_bin)} run{skip_perm} --format json -m {model_arg} --agent rtl "$1"'
     wall_s = int(wall_clock_min * 60)
     (workdir / "_deadline_epoch").write_text(str(int(time.time() + wall_s)) if wall_s else "0")
-    start = int(time.time()); t0 = time.time()
-    res = LocalSandbox().run_command(["bash", "-c", inner, "opencode-rtl-slot", kickoff],
-                                     SandboxSpec(workdir=workspace, network="provider", limits=RunLimits(wall_clock_s=wall_s),
-                                                 env=env, mounts_rw=(db_root,)))
+    t0 = time.time()
+    res = sandbox.run_command(["bash", "-c", inner, "opencode-rtl-slot", kickoff],
+                              SandboxSpec(workdir=workspace, network="provider",
+                                          limits=RunLimits(wall_clock_s=wall_s), env=env))
     (workdir / "opencode_stdout.jsonl").write_text(res.stdout or "")
     (workdir / "opencode_stderr.txt").write_text(res.stderr or "")
 
-    audit = audit_admitted(spec_key, start, db=db)
+    admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
+                                            provenance=source)
     report = SlotRunReport(spec_key=spec_key, name=info["name"], method=info["verification"].get("method"), model=model,
                            workdir=str(workdir), returncode=res.returncode, timed_out=res.timed_out,
-                           duration_s=round(time.time() - t0, 1), admitted=sorted(audit), audit=audit)
+                           duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit)
     (workdir / "slot_run_report.json").write_text(json.dumps(report.to_dict(), indent=2))
     return report

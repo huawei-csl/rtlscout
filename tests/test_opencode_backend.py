@@ -438,9 +438,8 @@ def test_local_sandbox_kills_the_whole_process_tree(tmp_path):
     assert not marker.exists(), "grandchild outlived the deadline kill"
 
 
-def test_container_sandbox_mounts_rw_args(tmp_path, monkeypatch):
-    """SandboxSpec.mounts_rw becomes writable identity -v flags (no docker needed — capture
-    the constructed argv)."""
+def test_container_sandbox_mount_args(tmp_path, monkeypatch):
+    """Explicit writable and read-only inputs become identity mounts."""
     from core.agent_backend import RunLimits
     from core.sandbox import ContainerSandbox, SandboxSpec
 
@@ -459,12 +458,15 @@ def test_container_sandbox_mounts_rw_args(tmp_path, monkeypatch):
     box = ContainerSandbox(work_root=tmp_path, host_repo=tmp_path, image="rtlscout:latest",
                            session_id="t" * 8, role="agent", run_index=0)
     db_root = tmp_path / "shared_db"
+    readonly = tmp_path / "readonly"
     db_root.mkdir()
+    readonly.mkdir()
     spec = SandboxSpec(workdir=tmp_path, limits=RunLimits(max_steps=1, wall_clock_s=5),
-                       env={"SPIREHDL_DB_PATH": str(db_root)}, mounts_rw=(db_root,))
+                       env={"SPIREHDL_DB_PATH": str(db_root)}, mounts_rw=(db_root,), mounts_ro=(readonly,))
     box.run_command(["true"], spec)
     argv = captured["argv"]
     assert f"{db_root.resolve()}:{db_root.resolve()}" in argv     # writable identity mount
+    assert f"{readonly.resolve()}:{readonly.resolve()}:ro" in argv
     assert f"SPIREHDL_DB_PATH={db_root}" in argv                  # env forwarded via -e
     ro = [a for a in argv if str(a).endswith(":ro")]
     assert ro, "repo ro mount still present"

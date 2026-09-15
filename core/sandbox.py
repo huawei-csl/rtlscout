@@ -104,20 +104,24 @@ class LocalSandbox:
                 pass                             # group already gone
 
         try:
-            out, err = proc.communicate(timeout=timeout)
-            return CommandResult(proc.returncode, out, err, timed_out=False)
-        except subprocess.TimeoutExpired:
-            # Graceful first: SIGTERM to the WHOLE group lets opencode flush its session store
-            # and takes its descendants with it, then SIGKILL whatever lingers. Output produced
-            # up to the end is still collected.
-            _signal_group(signal.SIGTERM)
             try:
-                out, err = proc.communicate(timeout=self.TERM_GRACE_S)
+                out, err = proc.communicate(timeout=timeout)
+                return CommandResult(proc.returncode, out, err, timed_out=False)
             except subprocess.TimeoutExpired:
-                _signal_group(signal.SIGKILL)
-                out, err = proc.communicate()
-            return CommandResult(returncode=124, stdout=out or "", stderr=err or "",
-                                 timed_out=True)
+                _signal_group(signal.SIGTERM)
+                try:
+                    out, err = proc.communicate(timeout=self.TERM_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    _signal_group(signal.SIGKILL)
+                    out, err = proc.communicate()
+                return CommandResult(124, out or "", err or "", timed_out=True)
+        finally:
+            # Also covers normal exit and KeyboardInterrupt: no detached tool may outlive us.
+            _signal_group(signal.SIGKILL)
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 # --- Crash-safety registry (handover §5.5 layer 1): stop exactly the containers we
@@ -217,6 +221,9 @@ class ContainerSandbox:
         for extra in spec.mounts_rw:            # e.g. a shared design DB — writable identity mount
             p = Path(extra).resolve()
             docker += ["-v", f"{p}:{p}"]
+        for extra in spec.mounts_ro:
+            p = Path(extra).resolve()
+            docker += ["-v", f"{p}:{p}:ro"]
         if self.cpus:
             docker += ["--cpus", str(self.cpus)]
         if self.memory:
@@ -274,4 +281,6 @@ def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path,
         return ContainerSandbox(role="agent", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
                                 image=_AGENT_IMAGE, network="bridge", cpus=4, memory="8g")
-    return None
+    if mode == "single-container":
+        return None
+    raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")
