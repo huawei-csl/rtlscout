@@ -71,7 +71,9 @@ def render_slot_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, d
     oracle = {"cec": "combinational equivalence against `golden.v` (yosys/abc)",
               "sim": "cycle-accurate trace equality on the frozen `tb.sv` + `vectors.dat`",
               "lean": "a kernel-checked Lean 4 proof that your design equals the golden "
-                      f"({'trace equivalence over all input sequences' if spec.get('class') == 'sequential' else 'on every input'})"}.get(method, method)
+                      f"({'trace equivalence over all input sequences' if spec.get('class') == 'sequential' else 'on every input'})",
+              "lean-sat": "kernel-checked whole-design SAT equivalence (Lean `bv_decide`), generated "
+                          "automatically — `verify` is advisory PASS/FAIL, `insert` gates; you write no proof"}.get(method, method)
     lean_block = ""
     if method == "lean":
         layers = ", ".join(f"`{l}`" for l in info["layers"]) or "none yet"
