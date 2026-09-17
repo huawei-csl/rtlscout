@@ -165,7 +165,7 @@ def test_promotion_stages_local_module_closure(tmp_path, monkeypatch):
     `ModuleNotFoundError: csa` promotion failures whose closures sat unused in `source/`."""
     from types import SimpleNamespace
     import core.design_db_slot_run as slot_run
-    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "work/csa.py")
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
     staged = {}
 
     def fake_insert(spec_key, design, **kwargs):
@@ -186,7 +186,7 @@ def test_promotion_via_judge_container_uses_spire_cli(tmp_path):
     import core.design_db_slot_run as slot_run
     from core.sandbox import CommandResult
     from spire.design_db.verify import VerificationError
-    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "work/csa.py")
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
     calls = []
 
     class FakeJudge:
@@ -204,8 +204,8 @@ def test_promotion_via_judge_container_uses_spire_cli(tmp_path):
     stage_root.mkdir()
     ok = CommandResult(0, '{"design_id": "agent:rtl-slot:abc", "deduped": false, "metrics": {}}')
     res = slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real,
-                                    provenance="agent:rtl-slot", judge=FakeJudge(ok),
-                                    stage_root=stage_root)
+                                    provenance="agent:rtl-slot",
+                                    judge=slot_run.JudgeContext(FakeJudge(ok), stage_root=stage_root))
     argv, spec, sibling_staged = calls[0]
     assert res.design_id == "agent:rtl-slot:abc" and not res.deduped
     assert argv[:3] == ["spire", "db", "insert"] and "--source" in argv
@@ -217,8 +217,8 @@ def test_promotion_via_judge_container_uses_spire_cli(tmp_path):
     import pytest as _pytest
     with _pytest.raises(VerificationError, match="REJECTED"):
         slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real,
-                                  provenance="agent:rtl-slot", judge=FakeJudge(rejected),
-                                  stage_root=stage_root)
+                                  provenance="agent:rtl-slot",
+                                  judge=slot_run.JudgeContext(FakeJudge(rejected), stage_root=stage_root))
 
 
 def test_promotion_submits_verilog_source_when_entry_is_verilog(tmp_path, monkeypatch):
@@ -244,7 +244,7 @@ def test_promotion_rejects_shadowing_helper(tmp_path, monkeypatch):
     """A closure module named like an installed/stdlib module could hijack the gate's imports."""
     import core.design_db_slot_run as slot_run
     from spire.design_db import DesignDBError
-    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "work/json.py", "raise SystemExit\n")
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "json.py", "raise SystemExit\n")
     monkeypatch.setattr(slot_run, "insert_design", lambda *a, **k: (_ for _ in ()).throw(AssertionError("gate reached")))
     import pytest as _pytest
     with _pytest.raises(DesignDBError, match="shadows"):

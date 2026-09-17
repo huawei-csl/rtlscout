@@ -172,15 +172,14 @@ def _copy_slot_db(real: DesignDB, spec_key: str, root: Path) -> DesignDB:
     return shadow
 
 
-def _stage_candidate_source(entry: Path, tmp: Path) -> Path:
-    """Reconstruct the candidate's source layout for the target gate: ``design.py`` plus its stored
-    import closure (``provenance.python_source.local_modules``, vendored by insert under
-    ``entry/source/``), staged in their original layout relative to the design's directory — the
-    loader puts that directory on ``sys.path``, so sibling imports resolve exactly as they did at
-    submission. Returns ``(design.py path, staged top-level module names)`` — the entry's own file
-    and an empty set when there is no closure. Closure paths must stay inside ``entry/source``, and
-    no staged top-level module may shadow an installed or stdlib module (that would let a hostile
-    helper hijack the gate's own imports)."""
+def _stage_candidate_source(entry: Path, tmp: Path) -> tuple:
+    """Copy the candidate's source for the target gate: ``design.py`` plus its vendored import
+    closure (``entry/source/``, stored by insert at the modules' entry-relative locations, so this
+    is a verbatim copy — the loader puts the design's directory on ``sys.path`` and sibling imports
+    resolve as they did at submission). Returns ``(staged design.py, staged top-level names)``; the
+    entry's own file and an empty set when there is no closure. Guards: closure paths must stay
+    inside ``entry/source``, and no staged top-level module may shadow an installed or stdlib
+    module (a hostile helper could otherwise hijack the gate's own imports)."""
     import importlib.util
     design = entry / "design.py"
     src_root = (entry / "source").resolve()
@@ -189,16 +188,14 @@ def _stage_candidate_source(entry: Path, tmp: Path) -> Path:
             if (src_root / r).is_file()]
     if not rels:
         return design, set()
-    for r in rels:
-        if Path(r).is_absolute() or not (src_root / r).resolve().is_relative_to(src_root):
-            raise DesignDBError(f"candidate helper module escapes its source store: {r!r}")
-    base = os.path.commonpath([str(Path(r).parent) for r in rels])
     staged = tmp / "design"
     staged.mkdir(parents=True)
     names = set()
     for r in rels:
-        dest = staged / Path(r).relative_to(base)
-        top = dest.relative_to(staged).parts[0]
+        rp = Path(r)
+        if rp.is_absolute() or not (src_root / rp).resolve().is_relative_to(src_root):
+            raise DesignDBError(f"candidate helper module escapes its source store: {r!r}")
+        top = rp.parts[0]
         name = top[:-3] if top.endswith(".py") else top
         # Probe with the name popped from sys.modules: an earlier candidate's helper of the same
         # name is cached there after its in-process gating and must not read as "installed".
@@ -211,15 +208,26 @@ def _stage_candidate_source(entry: Path, tmp: Path) -> Path:
         if shadows:
             raise DesignDBError(f"candidate helper module {name!r} shadows an installed module")
         names.add(name)
+        dest = staged / rp
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes((src_root / r).read_bytes())
     (staged / "design.py").write_bytes(design.read_bytes())
     return staged / "design.py", names
 
 
-def _judge_insert(judge: Any, spec_key: str, staged: Path, proof: Optional[Path], *,
-                  target_db: DesignDB, provenance: str, judge_env: Optional[Dict[str, str]],
-                  judge_mounts_ro: tuple):
+@dataclass
+class JudgeContext:
+    """A containerized promotion judge: the sandbox plus what its containers need — env for the
+    bootstrap (RTLSCOUT_REPO / ELAN_HOME / HOME), extra read-only mounts (the Lean toolchain), and
+    a staging root that lives inside the judge's work-root mount."""
+    sandbox: Any
+    env: Dict[str, str] = field(default_factory=dict)
+    mounts_ro: tuple = ()
+    stage_root: Optional[Path] = None
+
+
+def _judge_insert(judge: JudgeContext, spec_key: str, staged: Path, proof: Optional[Path], *,
+                  target_db: DesignDB, provenance: str):
     """Run the authoritative gate inside a judge container via spire's own CLI — one container
     per candidate, so agent-authored design.py never executes in the host process and cannot
     contaminate the process judging the next candidate. Contract: rc 0 + result JSON on stdout;
@@ -230,10 +238,10 @@ def _judge_insert(judge: Any, spec_key: str, staged: Path, proof: Optional[Path]
             "--source", provenance, "--db", str(Path(target_db.root).resolve())]
     if proof is not None:
         argv += ["--proof", str(proof)]
-    res = judge.run_command(argv, SandboxSpec(
+    res = judge.sandbox.run_command(argv, SandboxSpec(
         workdir=staged.parent, network="none", limits=RunLimits(wall_clock_s=1800),
-        env=dict(judge_env or {}), mounts_rw=(Path(target_db.root).resolve(),),
-        mounts_ro=tuple(judge_mounts_ro)))
+        env=dict(judge.env), mounts_rw=(Path(target_db.root).resolve(),),
+        mounts_ro=tuple(judge.mounts_ro)))
     if res.returncode == 0:
         out = json.loads(res.stdout[res.stdout.index("{"):])
         return SimpleNamespace(design_id=out["design_id"], deduped=out["deduped"],
@@ -246,15 +254,13 @@ def _judge_insert(judge: Any, spec_key: str, staged: Path, proof: Optional[Path]
 
 
 def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
-                     target_db: DesignDB, provenance: str, judge: Any = None,
-                     judge_env: Optional[Dict[str, str]] = None, judge_mounts_ro: tuple = (),
-                     stage_root: Optional[Path] = None):
+                     target_db: DesignDB, provenance: str,
+                     judge: Optional[JudgeContext] = None):
     """Submit one untrusted DB entry to the target DB's authoritative gate.
 
-    With `judge` (a containerized Sandbox), the gate — the only step that executes the
-    candidate's Python — runs inside a fresh judge container; staging then happens under
-    `stage_root`, which must live inside the judge's work-root mount. Without it, the gate
-    runs in-process (single-container mode)."""
+    With a `judge`, the gate — the only step that executes the candidate's Python — runs
+    inside a fresh judge container, staged under the judge's stage_root. Without it, the
+    gate runs in-process (single-container mode)."""
     if Path(design_id).name != design_id:
         raise DesignDBError(f"invalid candidate design ID: {design_id!r}")
     entry = source_db.slot_dir(spec_key) / "designs" / design_id
@@ -272,22 +278,19 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
         raise DesignDBError("candidate entries may not contain symlinks")
     if method == "lean" and len(proofs) != 1:
         raise DesignDBError("Lean candidate must contain exactly one Proof.lean file")
-    containerized = judge is not None and not getattr(judge, "runs_in_process", True)
     if not is_python:                        # Verilog source: nothing to stage, nothing executes
-        if containerized:
+        if judge is not None:
             return _judge_insert(judge, spec_key, design, proofs[0] if proofs else None,
-                                 target_db=target_db, provenance=provenance,
-                                 judge_env=judge_env, judge_mounts_ro=judge_mounts_ro)
+                                 target_db=target_db, provenance=provenance)
         return insert_design(spec_key, design, source=provenance, db=target_db.root,
                              proof=proofs[0] if proofs else None)
     import tempfile
     with tempfile.TemporaryDirectory(prefix="promote_",
-                                     dir=str(stage_root) if containerized else None) as td:
+                                     dir=str(judge.stage_root) if judge else None) as td:
         staged, names = _stage_candidate_source(entry, Path(td))
-        if containerized:
+        if judge is not None:
             return _judge_insert(judge, spec_key, staged, proofs[0] if proofs else None,
-                                 target_db=target_db, provenance=provenance,
-                                 judge_env=judge_env, judge_mounts_ro=judge_mounts_ro)
+                                 target_db=target_db, provenance=provenance)
         try:
             return insert_design(spec_key, staged, source=provenance, db=target_db.root,
                                  proof=proofs[0] if proofs else None)
@@ -298,9 +301,8 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
 
 
 def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: DesignDB,
-                          provenance: str, judge: Any = None,
-                          judge_env: Optional[Dict[str, str]] = None, judge_mounts_ro: tuple = (),
-                          stage_root: Optional[Path] = None) -> tuple[List[str], Dict[str, Dict[str, str]]]:
+                          provenance: str,
+                          judge: Optional[JudgeContext] = None) -> tuple[List[str], Dict[str, Dict[str, str]]]:
     """Submit new entries in creation order, retrying proofs unlocked by admissions."""
     admitted: List[str] = []
     audit: Dict[str, Dict[str, str]] = {}
@@ -317,9 +319,7 @@ def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: Desi
         for candidate_id in pending:
             try:
                 result = submit_candidate(spec_key, candidate_id, source_db=source_db,
-                                          target_db=target_db, provenance=provenance,
-                                          judge=judge, judge_env=judge_env,
-                                          judge_mounts_ro=judge_mounts_ro, stage_root=stage_root)
+                                          target_db=target_db, provenance=provenance, judge=judge)
             except (VerificationError, DesignDBError, OSError) as exc:
                 audit[candidate_id] = {"verdict": "FAIL", "reason": str(exc).splitlines()[0][:300]}
                 retry.append(candidate_id)
@@ -412,16 +412,15 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     (workdir / "opencode_stderr.txt").write_text(res.stderr or "")
 
     judge = None
-    stage_root = None
     if mode == "orchestrated":
-        judge = make_judge_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
-                                   bootstrap=bootstrap)
         stage_root = workdir / "_promote"
         stage_root.mkdir(exist_ok=True)
+        judge = JudgeContext(
+            sandbox=make_judge_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
+                                       bootstrap=bootstrap),
+            env={**orch_env, "HOME": env["HOME"]}, mounts_ro=orch_mounts_ro, stage_root=stage_root)
     admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
-                                            provenance=source, judge=judge,
-                                            judge_env={**orch_env, "HOME": env["HOME"]},
-                                            judge_mounts_ro=orch_mounts_ro, stage_root=stage_root)
+                                            provenance=source, judge=judge)
     report = SlotRunReport(spec_key=spec_key, name=info["name"], method=info["verification"].get("method"), model=model,
                            workdir=str(workdir), returncode=res.returncode, timed_out=res.timed_out,
                            duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit)
