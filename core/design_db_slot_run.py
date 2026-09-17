@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import shutil
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -171,6 +172,51 @@ def _copy_slot_db(real: DesignDB, spec_key: str, root: Path) -> DesignDB:
     return shadow
 
 
+def _stage_candidate_source(entry: Path, tmp: Path) -> Path:
+    """Reconstruct the candidate's source layout for the target gate: ``design.py`` plus its stored
+    import closure (``provenance.python_source.local_modules``, vendored by insert under
+    ``entry/source/``), staged in their original layout relative to the design's directory — the
+    loader puts that directory on ``sys.path``, so sibling imports resolve exactly as they did at
+    submission. Returns ``(design.py path, staged top-level module names)`` — the entry's own file
+    and an empty set when there is no closure. Closure paths must stay inside ``entry/source``, and
+    no staged top-level module may shadow an installed or stdlib module (that would let a hostile
+    helper hijack the gate's own imports)."""
+    import importlib.util
+    design = entry / "design.py"
+    src_root = (entry / "source").resolve()
+    prov = json.loads((entry / "provenance.json").read_text()) if (entry / "provenance.json").is_file() else {}
+    rels = [r for r in (prov.get("python_source") or {}).get("local_modules", [])
+            if (src_root / r).is_file()]
+    if not rels:
+        return design, set()
+    for r in rels:
+        if Path(r).is_absolute() or not (src_root / r).resolve().is_relative_to(src_root):
+            raise DesignDBError(f"candidate helper module escapes its source store: {r!r}")
+    base = os.path.commonpath([str(Path(r).parent) for r in rels])
+    staged = tmp / "design"
+    staged.mkdir(parents=True)
+    names = set()
+    for r in rels:
+        dest = staged / Path(r).relative_to(base)
+        top = dest.relative_to(staged).parts[0]
+        name = top[:-3] if top.endswith(".py") else top
+        # Probe with the name popped from sys.modules: an earlier candidate's helper of the same
+        # name is cached there after its in-process gating and must not read as "installed".
+        saved = sys.modules.pop(name, None)
+        try:
+            shadows = name in sys.stdlib_module_names or importlib.util.find_spec(name) is not None
+        finally:
+            if saved is not None:
+                sys.modules[name] = saved
+        if shadows:
+            raise DesignDBError(f"candidate helper module {name!r} shadows an installed module")
+        names.add(name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((src_root / r).read_bytes())
+    (staged / "design.py").write_bytes(design.read_bytes())
+    return staged / "design.py", names
+
+
 def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
                      target_db: DesignDB, provenance: str):
     """Submit one untrusted DB entry to the target DB's authoritative gate."""
@@ -186,8 +232,16 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
         raise DesignDBError("candidate entries may not contain symlinks")
     if method == "lean" and len(proofs) != 1:
         raise DesignDBError("Lean candidate must contain exactly one Proof.lean file")
-    return insert_design(spec_key, design, source=provenance, db=target_db.root,
-                         proof=proofs[0] if proofs else None)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="promote_") as td:
+        staged, names = _stage_candidate_source(entry, Path(td))
+        try:
+            return insert_design(spec_key, staged, source=provenance, db=target_db.root,
+                                 proof=proofs[0] if proofs else None)
+        finally:
+            for n in names:                  # a later candidate's same-named helper must reimport,
+                sys.modules.pop(n, None)     # not silently reuse this one from the module cache
+
 
 
 def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: DesignDB,

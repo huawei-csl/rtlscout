@@ -145,6 +145,51 @@ def test_promotion_uses_design_source_not_shadow_artifacts(tmp_path, monkeypatch
     assert result.design_id == "agent:rtl-slot:trusted"
 
 
+def _shadow_entry_with_helper(tmp_path, helper_rel, helper_body="def half(x):\n    return x // 2\n"):
+    from spire.design_db import DesignDB
+    key = "d" * 64
+    shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
+    entry = shadow.slot_dir(key) / "designs" / "agent:any:0011223344"
+    (entry / "source" / Path(helper_rel).parent).mkdir(parents=True)
+    (entry / "design.py").write_text(f"import {Path(helper_rel).stem}\ndef build(): pass\n")
+    (entry / "source" / helper_rel).write_text(helper_body)
+    import json as _json
+    (entry / "provenance.json").write_text(_json.dumps(
+        {"python_source": {"entry": "design.py", "local_modules": [helper_rel]}}))
+    return key, shadow, real, entry
+
+
+def test_promotion_stages_local_module_closure(tmp_path, monkeypatch):
+    """A design whose insert vendored helper modules is re-gated WITH those modules beside it
+    (the loader resolves sibling imports from the design's directory) — regression for six
+    `ModuleNotFoundError: csa` promotion failures whose closures sat unused in `source/`."""
+    from types import SimpleNamespace
+    import core.design_db_slot_run as slot_run
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "work/csa.py")
+    staged = {}
+
+    def fake_insert(spec_key, design, **kwargs):
+        design = Path(design)
+        staged.update(design=design, sibling=(design.parent / "csa.py").read_text())
+        return SimpleNamespace(design_id="agent:rtl-slot:ok", deduped=False)
+
+    monkeypatch.setattr(slot_run, "insert_design", fake_insert)
+    slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+    assert staged["design"].name == "design.py" and "half" in staged["sibling"]
+    assert not staged["design"].is_relative_to(shadow.root)      # staged copy, not the untrusted entry
+
+
+def test_promotion_rejects_shadowing_helper(tmp_path, monkeypatch):
+    """A closure module named like an installed/stdlib module could hijack the gate's imports."""
+    import core.design_db_slot_run as slot_run
+    from spire.design_db import DesignDBError
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "work/json.py", "raise SystemExit\n")
+    monkeypatch.setattr(slot_run, "insert_design", lambda *a, **k: (_ for _ in ()).throw(AssertionError("gate reached")))
+    import pytest as _pytest
+    with _pytest.raises(DesignDBError, match="shadows"):
+        slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+
+
 @pytest.mark.parametrize("created", [(1, 2), (1, 1)])
 def test_submission_orders_by_creation_and_retries_ties(monkeypatch, created):
     from types import SimpleNamespace
