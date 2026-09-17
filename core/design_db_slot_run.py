@@ -217,24 +217,77 @@ def _stage_candidate_source(entry: Path, tmp: Path) -> Path:
     return staged / "design.py", names
 
 
+def _judge_insert(judge: Any, spec_key: str, staged: Path, proof: Optional[Path], *,
+                  target_db: DesignDB, provenance: str, judge_env: Optional[Dict[str, str]],
+                  judge_mounts_ro: tuple):
+    """Run the authoritative gate inside a judge container via spire's own CLI — one container
+    per candidate, so agent-authored design.py never executes in the host process and cannot
+    contaminate the process judging the next candidate. Contract: rc 0 + result JSON on stdout;
+    rc 2 + `REJECTED (...)` on stderr for gate failures."""
+    from core.agent_backend import RunLimits
+    from core.sandbox import SandboxSpec
+    argv = ["spire", "db", "insert", str(staged), "--slot", spec_key,
+            "--source", provenance, "--db", str(Path(target_db.root).resolve())]
+    if proof is not None:
+        argv += ["--proof", str(proof)]
+    res = judge.run_command(argv, SandboxSpec(
+        workdir=staged.parent, network="none", limits=RunLimits(wall_clock_s=1800),
+        env=dict(judge_env or {}), mounts_rw=(Path(target_db.root).resolve(),),
+        mounts_ro=tuple(judge_mounts_ro)))
+    if res.returncode == 0:
+        out = json.loads(res.stdout[res.stdout.index("{"):])
+        return SimpleNamespace(design_id=out["design_id"], deduped=out["deduped"],
+                               metrics=out.get("metrics", {}))
+    tail = (res.stderr or res.stdout or "").strip().splitlines()
+    msg = tail[-1][:300] if tail else f"judge container exited {res.returncode}"
+    if res.returncode == 2:
+        raise VerificationError(msg)
+    raise DesignDBError(msg)
+
+
 def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
-                     target_db: DesignDB, provenance: str):
-    """Submit one untrusted DB entry to the target DB's authoritative gate."""
+                     target_db: DesignDB, provenance: str, judge: Any = None,
+                     judge_env: Optional[Dict[str, str]] = None, judge_mounts_ro: tuple = (),
+                     stage_root: Optional[Path] = None):
+    """Submit one untrusted DB entry to the target DB's authoritative gate.
+
+    With `judge` (a containerized Sandbox), the gate — the only step that executes the
+    candidate's Python — runs inside a fresh judge container; staging then happens under
+    `stage_root`, which must live inside the judge's work-root mount. Without it, the gate
+    runs in-process (single-container mode)."""
     if Path(design_id).name != design_id:
         raise DesignDBError(f"invalid candidate design ID: {design_id!r}")
     entry = source_db.slot_dir(spec_key) / "designs" / design_id
-    design = entry / "design.py"
+    # The submitted *source* is what gets re-gated: design.py for spire/python entries (their
+    # design.v is a derived artifact and never trusted), design.v for pure-Verilog submissions
+    # (the gate accepts both; provenance records python_source only for the former).
+    prov = json.loads((entry / "provenance.json").read_text()) if (entry / "provenance.json").is_file() else {}
+    is_python = bool(prov.get("python_source")) or (entry / "design.py").is_file()
+    design = entry / ("design.py" if is_python else "design.v")
     proofs = list((entry / "lean").glob("D*_Proof.lean"))
     method = target_db.read_json(target_db.slot_dir(spec_key) / "verification.json", {}).get("method")
     if not design.is_file():
-        raise DesignDBError("candidate has no design.py source")
+        raise DesignDBError(f"candidate has no {design.name} source")
     if any(p.is_symlink() for p in entry.rglob("*")):
         raise DesignDBError("candidate entries may not contain symlinks")
     if method == "lean" and len(proofs) != 1:
         raise DesignDBError("Lean candidate must contain exactly one Proof.lean file")
+    containerized = judge is not None and not getattr(judge, "runs_in_process", True)
+    if not is_python:                        # Verilog source: nothing to stage, nothing executes
+        if containerized:
+            return _judge_insert(judge, spec_key, design, proofs[0] if proofs else None,
+                                 target_db=target_db, provenance=provenance,
+                                 judge_env=judge_env, judge_mounts_ro=judge_mounts_ro)
+        return insert_design(spec_key, design, source=provenance, db=target_db.root,
+                             proof=proofs[0] if proofs else None)
     import tempfile
-    with tempfile.TemporaryDirectory(prefix="promote_") as td:
+    with tempfile.TemporaryDirectory(prefix="promote_",
+                                     dir=str(stage_root) if containerized else None) as td:
         staged, names = _stage_candidate_source(entry, Path(td))
+        if containerized:
+            return _judge_insert(judge, spec_key, staged, proofs[0] if proofs else None,
+                                 target_db=target_db, provenance=provenance,
+                                 judge_env=judge_env, judge_mounts_ro=judge_mounts_ro)
         try:
             return insert_design(spec_key, staged, source=provenance, db=target_db.root,
                                  proof=proofs[0] if proofs else None)
@@ -245,7 +298,9 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
 
 
 def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: DesignDB,
-                          provenance: str) -> tuple[List[str], Dict[str, Dict[str, str]]]:
+                          provenance: str, judge: Any = None,
+                          judge_env: Optional[Dict[str, str]] = None, judge_mounts_ro: tuple = (),
+                          stage_root: Optional[Path] = None) -> tuple[List[str], Dict[str, Dict[str, str]]]:
     """Submit new entries in creation order, retrying proofs unlocked by admissions."""
     admitted: List[str] = []
     audit: Dict[str, Dict[str, str]] = {}
@@ -262,7 +317,9 @@ def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: Desi
         for candidate_id in pending:
             try:
                 result = submit_candidate(spec_key, candidate_id, source_db=source_db,
-                                          target_db=target_db, provenance=provenance)
+                                          target_db=target_db, provenance=provenance,
+                                          judge=judge, judge_env=judge_env,
+                                          judge_mounts_ro=judge_mounts_ro, stage_root=stage_root)
             except (VerificationError, DesignDBError, OSError) as exc:
                 audit[candidate_id] = {"verdict": "FAIL", "reason": str(exc).splitlines()[0][:300]}
                 retry.append(candidate_id)
@@ -284,7 +341,7 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
                    mode: str = "single-container") -> SlotRunReport:
     """Run one agent against a disposable slot DB, then promote candidates through the real gate."""
     from core.agent_backend import RunLimits
-    from core.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox
+    from core.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox, make_judge_sandbox
 
     d = DesignDB.open(db)
     info = _slot_info(d, spec_key)
@@ -302,7 +359,26 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     (workspace / "work").mkdir(parents=True, exist_ok=True)
     (workspace / "AGENTS.md").write_text(render_slot_agents_md(
         info, spec_key, source=source, db_root=candidate_db.root))
-    sandbox = make_agent_sandbox(mode, session_id=workdir.name, work_root=workdir, run_index=0) or LocalSandbox()
+    # Orchestrated containers self-provision from the mounted repo (entrypoint_agent.sh installs
+    # the submodule-pinned spire into the image venv at start); the Lean toolchain rides in as a
+    # read-only mount of the host's ELAN_HOME until the image bakes it (handover stage 5).
+    repo_root = Path(__file__).resolve().parent.parent
+    bootstrap = repo_root / ".devcontainer" / "entrypoint_agent.sh" if mode == "orchestrated" else None
+    orch_env: Dict[str, str] = {}
+    orch_mounts_ro: tuple = ()
+    if mode == "orchestrated":
+        orch_env["RTLSCOUT_REPO"] = str(repo_root)
+        lake = shutil.which("lake")
+        if lake:
+            elan_root = Path(lake).resolve().parent.parent
+            orch_env["ELAN_HOME"] = str(elan_root)
+            orch_mounts_ro = (elan_root,)
+        elif info["verification"].get("method") == "lean":
+            raise DesignDBError("orchestrated Lean slot needs `lake` on the host PATH "
+                                "(its ELAN_HOME is mounted into the containers)")
+    session_id = f"{workdir.name}-{os.getpid()}"        # container names must not collide across
+    sandbox = make_agent_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
+                                 bootstrap=bootstrap) or LocalSandbox()  # concurrent runs (docker 125)
     yolo = os.environ.get("RTLSCOUT_OPENCODE_YOLO") == "1" or not getattr(sandbox, "runs_in_process", True)
     (workspace / "opencode.json").write_text(json.dumps(render_slot_opencode_config(model_arg, yolo), indent=2))
     provision_design_db_skills(workspace)
@@ -330,12 +406,22 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     t0 = time.time()
     res = sandbox.run_command(["bash", "-c", inner, "opencode-rtl-slot", kickoff],
                               SandboxSpec(workdir=workspace, network="provider",
-                                          limits=RunLimits(wall_clock_s=wall_s), env=env))
+                                          limits=RunLimits(wall_clock_s=wall_s),
+                                          env={**env, **orch_env}, mounts_ro=orch_mounts_ro))
     (workdir / "opencode_stdout.jsonl").write_text(res.stdout or "")
     (workdir / "opencode_stderr.txt").write_text(res.stderr or "")
 
+    judge = None
+    stage_root = None
+    if mode == "orchestrated":
+        judge = make_judge_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
+                                   bootstrap=bootstrap)
+        stage_root = workdir / "_promote"
+        stage_root.mkdir(exist_ok=True)
     admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
-                                            provenance=source)
+                                            provenance=source, judge=judge,
+                                            judge_env={**orch_env, "HOME": env["HOME"]},
+                                            judge_mounts_ro=orch_mounts_ro, stage_root=stage_root)
     report = SlotRunReport(spec_key=spec_key, name=info["name"], method=info["verification"].get("method"), model=model,
                            workdir=str(workdir), returncode=res.returncode, timed_out=res.timed_out,
                            duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit)

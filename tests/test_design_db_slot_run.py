@@ -179,6 +179,67 @@ def test_promotion_stages_local_module_closure(tmp_path, monkeypatch):
     assert not staged["design"].is_relative_to(shadow.root)      # staged copy, not the untrusted entry
 
 
+def test_promotion_via_judge_container_uses_spire_cli(tmp_path):
+    """With a containerized judge, the gate runs as `spire db insert` inside the container —
+    provenance forced, staging under the mounted stage root, verdicts parsed from the CLI contract
+    (rc 0 + JSON | rc 2 + REJECTED on stderr)."""
+    import core.design_db_slot_run as slot_run
+    from core.sandbox import CommandResult
+    from spire.design_db.verify import VerificationError
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "work/csa.py")
+    calls = []
+
+    class FakeJudge:
+        runs_in_process = False
+
+        def __init__(self, result):
+            self.result = result
+
+        def run_command(self, argv, spec):
+            staged = Path(argv[3])
+            calls.append((argv, spec, (staged.parent / "csa.py").is_file()))
+            return self.result
+
+    stage_root = tmp_path / "stage"
+    stage_root.mkdir()
+    ok = CommandResult(0, '{"design_id": "agent:rtl-slot:abc", "deduped": false, "metrics": {}}')
+    res = slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real,
+                                    provenance="agent:rtl-slot", judge=FakeJudge(ok),
+                                    stage_root=stage_root)
+    argv, spec, sibling_staged = calls[0]
+    assert res.design_id == "agent:rtl-slot:abc" and not res.deduped
+    assert argv[:3] == ["spire", "db", "insert"] and "--source" in argv
+    assert argv[argv.index("--source") + 1] == "agent:rtl-slot"
+    assert Path(argv[3]).is_relative_to(stage_root) and sibling_staged   # helper beside design.py at gate time
+    assert Path(real.root).resolve() in [Path(p) for p in spec.mounts_rw] and spec.network == "none"
+
+    rejected = CommandResult(2, "", "REJECTED (VerificationFailed): candidate is NOT equivalent")
+    import pytest as _pytest
+    with _pytest.raises(VerificationError, match="REJECTED"):
+        slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real,
+                                  provenance="agent:rtl-slot", judge=FakeJudge(rejected),
+                                  stage_root=stage_root)
+
+
+def test_promotion_submits_verilog_source_when_entry_is_verilog(tmp_path, monkeypatch):
+    """The gate accepts pure-Verilog submissions; for those, design.v IS the source (there is no
+    python_source in provenance) and promotion must re-gate it rather than demand a design.py."""
+    from types import SimpleNamespace
+    import core.design_db_slot_run as slot_run
+    from spire.design_db import DesignDB
+    key = "e" * 64
+    shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
+    entry = shadow.slot_dir(key) / "designs" / "agent:any:5566778899"
+    entry.mkdir(parents=True)
+    (entry / "design.v").write_text("module m(input a, output y); assign y = a; endmodule\n")
+    (entry / "provenance.json").write_text('{"source": "agent:rtl-slot"}')
+    called = {}
+    monkeypatch.setattr(slot_run, "insert_design", lambda spec_key, design, **kw:
+                        called.update(design=design) or SimpleNamespace(design_id="x", deduped=False))
+    slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+    assert Path(called["design"]).name == "design.v"
+
+
 def test_promotion_rejects_shadowing_helper(tmp_path, monkeypatch):
     """A closure module named like an installed/stdlib module could hijack the gate's imports."""
     import core.design_db_slot_run as slot_run
@@ -250,11 +311,18 @@ def test_direct_orchestrated_mode_exposes_only_candidate_db(tmp_path, monkeypatc
         return RecordingSandbox()
 
     monkeypatch.setattr(sandbox_module, "make_agent_sandbox", fake_factory)
+    monkeypatch.setattr(sandbox_module, "make_judge_sandbox",
+                        lambda mode, **kw: captured.update(judge_kwargs=kw) or RecordingSandbox())
     run_slot_agent(key, model="openrouter:fake/model", db=real.root,
                    work_root=tmp_path / "run", mode="orchestrated")
     candidate_root = Path(captured["spec"].env["SPIREHDL_DB_PATH"])
     assert captured["mode"] == "orchestrated" and candidate_root.name == "candidate_db"
     assert candidate_root != real.root and not captured["spec"].mounts_rw
+    # self-provisioning containers: bootstrap entrypoint + repo location for the startup install
+    assert str(captured["factory"]["bootstrap"]).endswith(".devcontainer/entrypoint_agent.sh")
+    assert str(captured["judge_kwargs"]["bootstrap"]).endswith(".devcontainer/entrypoint_agent.sh")
+    assert Path(captured["spec"].env["RTLSCOUT_REPO"]).is_dir()
+    assert (tmp_path / "run" / "_promote").is_dir()
 
 
 def test_fill_slot_flow_validation(capsys):

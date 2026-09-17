@@ -174,7 +174,8 @@ class ContainerSandbox:
     def __init__(self, role: str, session_id: str, work_root: Path, host_repo: Path,
                  run_index: int = 0, image: str = "rtlscout-opencode:latest",
                  network: str = "none", cpus: Optional[float] = None,
-                 memory: Optional[str] = None, stop_timeout: int = 120):
+                 memory: Optional[str] = None, stop_timeout: int = 120,
+                 bootstrap: Optional[Path] = None):
         self.role = role
         self.session_id = session_id
         self.work_root = Path(work_root).resolve()
@@ -185,6 +186,11 @@ class ContainerSandbox:
         self.cpus = cpus
         self.memory = memory
         self.stop_timeout = stop_timeout
+        #: optional bootstrap script (a path valid inside the container, i.e. on a mount) that
+        #: prepares the environment — PYTHONPATH to the repo-pinned spire, tool PATHs — and
+        #: exec-s the command (see .devcontainer/entrypoint_agent.sh). Runs as the host uid
+        #: like everything else. None = run the command directly (used by the eval flow).
+        self.bootstrap = Path(bootstrap).resolve() if bootstrap else None
         self.name = "container"
         self._seq = 0
         _install_crash_handlers()
@@ -230,7 +236,10 @@ class ContainerSandbox:
             docker += ["--memory", str(self.memory)]
         for k, v in (spec.env or {}).items():
             docker += ["-e", f"{k}={v}"]
-        docker += [self.image, *argv]
+        if self.bootstrap is not None:
+            docker += [self.image, "bash", str(self.bootstrap), *argv]
+        else:
+            docker += [self.image, *argv]
 
         timeout = None
         if spec.limits is not None and spec.limits.wall_clock_s:
@@ -261,26 +270,28 @@ _AGENT_IMAGE = "rtlscout-opencode:latest"
 
 
 def make_judge_sandbox(mode: str, *, session_id: str = "", work_root: Optional[Path] = None,
-                       run_index: int = 0) -> Sandbox:
+                       run_index: int = 0, bootstrap: Optional[Path] = None) -> Sandbox:
     """Build the judge-role Sandbox for the deployment mode (handover §3.1)."""
     if mode == "single-container":
         return LocalSandbox()
     if mode == "orchestrated":
         return ContainerSandbox(role="judge", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="none", cpus=4, memory="8g")
+                                image=_AGENT_IMAGE, network="none", cpus=4, memory="8g",
+                                bootstrap=bootstrap)
     raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")
 
 
 def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path,
-                       run_index: int) -> Optional[Sandbox]:
+                       run_index: int, bootstrap: Optional[Path] = None) -> Optional[Sandbox]:
     """Build the agent-role Sandbox, or None in single-container mode (the backend then
     uses an in-process LocalSandbox). Orchestrated agents need egress to the model
     provider, so they use the default bridge network (judge stays network=none)."""
     if mode == "orchestrated":
         return ContainerSandbox(role="agent", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="bridge", cpus=4, memory="8g")
+                                image=_AGENT_IMAGE, network="bridge", cpus=4, memory="8g",
+                                bootstrap=bootstrap)
     if mode == "single-container":
         return None
     raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")

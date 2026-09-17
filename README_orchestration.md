@@ -105,6 +105,26 @@ flowchart LR
 
 ---
 
+## Orchestrated direct slot flow (`fill-slot --mode orchestrated`)
+
+The proof-gated slot flow runs fully containerized: the agent in an agent container (bridge network,
+sees only its disposable candidate DB under the run's work root), and promotion as **one judge
+container per candidate** (`network=none`, real DB as the only writable extra mount) running spire's
+own `spire db insert` on the staged source — so agent-authored `design.py` never executes on the
+host, and one hostile candidate cannot contaminate the process judging the next.
+
+Containers self-provision from the mounts via `.devcontainer/entrypoint_agent.sh` (passed as the
+sandbox `bootstrap`): the repo-pinned spire (`deps/spire-hdl`, src layout) comes in over `PYTHONPATH`
+with a `spire` CLI wrapper, the Lean toolchain rides in as a read-only mount of the host's
+`ELAN_HOME`, and the XDG dirs are pointed at the writable `HOME` (the image bakes
+`XDG_CACHE_HOME=/home/vscode/.cache`, which is unwritable at the host uid and otherwise pins
+opencode to its stale baked model catalog). Nothing is installed and no network is needed, so the
+same bootstrap serves the `network=none` judges. The baked image only needs toolchains (opencode,
+yosys/abc; lake once stage 5 lands) — code always comes from the mounted repo, so images cannot go
+stale against it.
+
+---
+
 ## Evaluation integrity — advisory vs authoritative (the crux)
 
 A full-shell agent can tamper with its own copy of the scorer/testbench/data. So **the
