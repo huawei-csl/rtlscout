@@ -22,7 +22,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SKILL_NAMES = ("design-db-inspect", "design-db-insert", "design-db-eval",
                "design-db-dv-prep", "design-db-dispatch", "design-db-score",
-               "design-db-lean-proof", "design-db-lean-spec")
+               "design-db-lean-proof", "design-db-lean-spec", "design-db-structured-fold",
+               "design-db-algebraic-rewrite", "design-db-prefix-adder", "design-db-fp-multiplier")
 
 
 def provision_design_db_skills(workspace: Path) -> Path:
@@ -127,7 +128,14 @@ subcircuits worth optimizing separately, load the `design-db-*` skills: `design-
 the `rtl-subcircuit` subagent via the task tool), `design-db-dv-prep` (unverified sequential
 slots), `design-db-insert` / `design-db-eval` (submit / check candidates yourself, spire-first),
 `design-db-score` (technology PPA, on demand), `design-db-lean-proof` / `design-db-lean-spec`
-(Lean-gated slots: every insert carries a kernel-checked proof; layers make proofs easier). Typical loop: inspect → (dv-prep if needed) →
+(Lean-gated slots: every insert carries a kernel-checked proof; layers make proofs easier),
+`design-db-structured-fold` (author a fold-shaped design so its Lean model keeps the fold; prove one step,
+lift it — no whole-design SAT), `design-db-algebraic-rewrite` (Karatsuba/Toom-Cook/shared-product rewrites:
+unfold the circuit to Nat, prove the identity once, `omega`), `design-db-prefix-adder` (carry chains and
+Kogge-Stone-style prefix trees as `Scan`/`Fold`; carries by unrolling or re-association, `omega`),
+`design-db-fp-multiplier` (floating-point multipliers: an executable IEEE spec as a layer, `bv_decide` from the
+circuit to a datapath view with the product generalised, one `Nat` lemma per stage). Typical
+loop: inspect → (dv-prep if needed) →
 dispatch per slot → inspect again to see what changed → for spire designs re-run
 `./evaluate_design` (it fires the `@from_design_db` decorators, so the score reflects the new
 selections) — after each fill, not just at the end. **Delegate slot implementation via

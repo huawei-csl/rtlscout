@@ -1,6 +1,6 @@
 ---
 name: design-db-insert
-description: Submit a candidate implementation to a design-DB slot through the verification gate. Spire-first — insert a .py design (source stored, correct by construction); Verilog also accepted. Seed the baseline floor first.
+description: Submit a candidate implementation to a design-DB slot through the verification gate. Spire-first — insert a .py design (source stored, correct by construction); Verilog also accepted. Seed the baseline floor first. A Lean-gated slot needs `--proof` (see design-db-lean-proof).
 ---
 
 # Insert a design into a slot (the gate)

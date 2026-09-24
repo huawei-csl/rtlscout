@@ -1,6 +1,6 @@
 ---
 name: design-db-lean-spec
-description: Add a proven-equivalent spec layer to a Lean-gated design-DB slot — a nicer statement of what the slot computes (e.g. integer arithmetic), admitted with `spire db add-spec` after proving NAME.equiv. Makes every later candidate proof easier; append-only.
+description: Add a proven-equivalent spec layer to a Lean-gated design-DB slot — a nicer statement of what the slot computes (e.g. integer arithmetic), admitted with `spire db add-spec` after proving `NAME.equiv`; every later candidate proof can go through it; append-only. Check the slot's existing layers (listed in the kickoff and in the Lean workspace) before adding one.
 ---
 
 # Add a spec layer

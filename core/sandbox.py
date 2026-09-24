@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import re
 import signal
 import subprocess
 import time
@@ -197,7 +198,8 @@ class ContainerSandbox:
 
     def _container_name(self) -> str:
         self._seq += 1
-        return f"rtlscout-{self.role}-{self.session_id[:8]}-{self.run_index:03d}-{self._seq:02d}"
+        tag = re.sub(r"[^A-Za-z0-9_.-]", "-", self.session_id)[:40]   # whole id: concurrent runs must not collide
+        return f"rtlscout-{self.role}-{tag}-{self.run_index:03d}-{self._seq:02d}"
 
     def run_callable(self, fn: Callable[[], Any], spec: SandboxSpec) -> Any:
         raise NotImplementedError(
@@ -282,15 +284,15 @@ def make_judge_sandbox(mode: str, *, session_id: str = "", work_root: Optional[P
     raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")
 
 
-def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path,
-                       run_index: int, bootstrap: Optional[Path] = None) -> Optional[Sandbox]:
+def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path, run_index: int,
+                       bootstrap: Optional[Path] = None, cpus: float = 4, memory: str = "8g") -> Optional[Sandbox]:
     """Build the agent-role Sandbox, or None in single-container mode (the backend then
     uses an in-process LocalSandbox). Orchestrated agents need egress to the model
     provider, so they use the default bridge network (judge stays network=none)."""
     if mode == "orchestrated":
         return ContainerSandbox(role="agent", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="bridge", cpus=4, memory="8g",
+                                image=_AGENT_IMAGE, network="bridge", cpus=cpus, memory=memory,
                                 bootstrap=bootstrap)
     if mode == "single-container":
         return None

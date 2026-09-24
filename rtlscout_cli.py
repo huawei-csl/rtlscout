@@ -59,6 +59,10 @@ def main(argv=None) -> int:
     f.add_argument("--opencode", default="opencode", help="[direct] opencode executable")
     f.add_argument("--mode", choices=("single-container", "orchestrated"), default="single-container",
                    help="[direct] run locally or in a fresh Docker container")
+    f.add_argument("--agent-cpus", type=float, default=None,
+                   help="[direct, orchestrated] Docker CPU quota of the agent container (default 4); told to the agent")
+    f.add_argument("--agent-memory", default=None,
+                   help="[direct, orchestrated] Docker memory limit of the agent container, e.g. 16g (default 8g)")
 
     s = sub.add_parser("db-score", help="measure per-technology PPA on stored designs and "
                                         "annotate the DB (or --dry-run to just print numbers)")
@@ -98,7 +102,7 @@ def main(argv=None) -> int:
                                total_runs=args.runs, max_steps=args.max_steps, language=args.language,
                                keep_runs=args.keep_runs, wall_clock_min=args.wall_clock_min, source=args.source,
                                work_root=Path(args.work_root) if args.work_root else None, opencode_bin=args.opencode,
-                               mode=args.mode)
+                               mode=args.mode, agent_cpus=args.agent_cpus, agent_memory=args.agent_memory)
         except DesignDBError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

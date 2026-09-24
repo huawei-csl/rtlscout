@@ -1,6 +1,6 @@
 ---
 name: design-db-lean-proof
-description: Submit a candidate to a Lean-gated design-DB slot — get the Lean workspace with `spire db verify --workspace`, write D<hash>_Proof.lean (through a spec layer, as a delta to an admitted design, by whole-design bv_decide, or by a simulation relation for clocked slots), `lake build`, then `spire db insert --proof`.
+description: Start here for any Lean-gated slot — `spire db verify --workspace` gives the Lean workspace, write `D<hash>_Proof.lean` (through a spec layer, as a delta to an admitted design, by `bv_decide` for small bitwise or control logic, or by a simulation relation for clocked slots), `lake build`, then `spire db insert --proof`. Whole-design `bv_decide` has a width limit that depends on the operation (a multiplier of about ten bits already takes minutes, for example); for arithmetic restructurings consider the recipe skills design-db-structured-fold (compressor trees), design-db-algebraic-rewrite (identities), design-db-prefix-adder (adders).
 ---
 
 # Prove a candidate for a Lean-gated slot
@@ -60,6 +60,17 @@ theorem implements : Spec.Correct D_aCircuit.eval := by
 when your registers are the golden's; otherwise say how yours encode the golden's
 (e.g. `t.hi ++ t.lo = s.acc`). A design with a different latency is not trace-equivalent and cannot
 be admitted to this slot.
+
+**Arithmetic restructurings — consider a recipe skill.** Whole-design `bv_decide` has a width limit that depends on
+the operation and on how much of the circuit differs from the golden (a multiplier of about ten bits already takes
+minutes, for example, and a dot product of several reaches the limit earlier). `simp`/`ac_rfl` through a spec layer
+only covers re-associations.
+`design-db-structured-fold`: compressor / Wallace / Baugh-Wooley trees, authored as a `Fold`, proved by an invariant
+plus generic heap lemmas.
+`design-db-algebraic-rewrite`: Karatsuba, operand splitting, sharing, CSA fusion, proved as an integer identity.
+`design-db-prefix-adder`: adders, the carry recurrence kept as a `Scan`/`Fold`. Each ships admitted examples whose
+proof text does not depend on the width; a proof that generalizes the products and runs `bv_decide` on the rest
+works for adder-tree changes only.
 
 ## Rules enforced by the gate
 

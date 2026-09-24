@@ -78,6 +78,10 @@ def test_provisioning_is_slot_first(lean_slot, tmp_path):
     assert "evaluate_design" not in md and "spire db verify" in md and "spire db insert" in md
     assert "Lean-gated" in md and "design-db-lean-proof" in md and "`Mmac`" in md
     assert "| `a_0_0` | input | 8 | signed |" in md
+    assert "Compute budget" not in md                      # nothing enforced, nothing claimed
+    md2 = render_slot_agents_md(info, lean_slot["key"], source="agent:rtl-slot", db_root=Path(d.root),
+                                resources={"cpus": 8, "memory": "16g", "wall_clock_min": 60})
+    assert "8 CPU cores and 16g of RAM" in md2 and "60\nminutes" in md2 and "`nproc` still reports" in md2
 
 
 @requires_lean
@@ -344,3 +348,45 @@ def test_fill_slot_direct_maps_to_fill_report(lean_slot, tmp_path):
                     wall_clock_min=5, work_root=tmp_path / "run", opencode_bin=str(fake))
     assert rep.flow == "direct" and rep.backend == "opencode" and rep.ok
     assert rep.admitted and set(rep.audit) == set(rep.admitted) and rep.runs_root == str(tmp_path / "run")
+
+
+def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch):
+    """An agent that hands back early is continued in the same session until the deadline (here: the round cap);
+    then a summary turn and a session export run outside the budget, and the report carries the accounting."""
+    import core.design_db_slot_run as slot_run
+    import core.sandbox as sandbox_module
+    from core.sandbox import CommandResult
+    from spire.design_db import DesignDB
+    key = "d" * 64
+    real = DesignDB(tmp_path / "real")
+    (real.slot_dir(key) / "designs").mkdir(parents=True)
+    real.write_json(real.slot_dir(key) / "spec.json", {"class": "combinational", "ports": []})
+    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    real.write_json(real.manifest_path, {"schema": 1, "slots": {"demo": {"spec_key": key}}})
+    step = ('{"type":"step_finish","sessionID":"ses_t1","part":{"tokens":{"input":10,"output":5,"reasoning":0,'
+            '"cache":{"write":1,"read":2}},"cost":0.25}}')
+    calls = []
+
+    class FakeSandbox:
+        runs_in_process = True
+
+        def run_command(self, argv, spec):
+            prompt = argv[-1]; calls.append(prompt)
+            if "export" in argv[2]:
+                (spec.workdir / "_export_ses_t1.json").write_text('{"info": {}, "messages": []}')
+                return CommandResult(0)
+            if "summary.md" in prompt:
+                (spec.workdir / "summary.md").write_text("done"); return CommandResult(0, stdout=step)
+            return CommandResult(0, stdout=step)
+
+    monkeypatch.setattr(sandbox_module, "make_agent_sandbox", lambda mode, **kw: FakeSandbox())
+    monkeypatch.setattr(slot_run, "submit_new_candidates", lambda *a, **k: ([], {}))
+    monkeypatch.setattr(slot_run, "NUDGE_MAX_ROUNDS", 2)                       # the wall clock would allow more
+    report = slot_run.run_slot_agent(key, model="openrouter:fake/model", db=real.root, work_root=tmp_path / "run",
+                                     wall_clock_min=1)
+    assert report.nudge_rounds == 2 and report.stop_reason == "completed"
+    assert report.summary_turn and report.session_json_saved
+    assert report.usage["input"] == 40 and report.usage["cost_usd"] == 1.0 and report.usage["steps"] == 4
+    assert [c[:12] for c in calls] == ["Optimize des", "You still ha", "You still ha", "The optimiza", "opencode-exp"]
+    assert (tmp_path / "run" / "opencode_session.json").is_file() and not (tmp_path / "run" / "_ochome").exists()
+    assert (tmp_path / "run" / "opencode_stdout.jsonl").read_text().count("step_finish") == 4

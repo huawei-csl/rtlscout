@@ -24,7 +24,23 @@ from spire.design_db import DesignDB, DesignDBError, insert_design
 from spire.design_db.verify import VerificationError
 
 from core.design_db_skills import provision_design_db_skills
-from core.opencode_backend import _PROVIDER_ENV, _permissions, write_remaining_time_wrapper
+from core.opencode_backend import (NUDGE_MIN_REMAINING_S, SUMMARY_TURN_TIMEOUT_S, _PROVIDER_ENV,
+                                   _extract_session_id, _permissions, _preserve_session_store,
+                                   write_remaining_time_wrapper)
+
+# The agent handed back before the wall clock ran out: continue its session until the budget is used up.
+NUDGE_MAX_ROUNDS = 40                                        # runaway guard only; the wall clock is the real limit
+SLOT_NUDGE_PROMPT = (
+    "You still have time left and there is likely more to gain — do NOT stop yet, and do not hand back again "
+    "before the deadline. Try a genuinely different implementation, or a further optimization of your best so far, "
+    "verify it with `spire db verify` and submit it with `spire db insert`. You will be terminated automatically "
+    "when the budget runs out; keep going until then."
+)
+SLOT_SUMMARY_PROMPT = (
+    "The optimization session is over. Write `summary.md` in the current directory: what you submitted (design ids, "
+    "structure, metrics), what the gate rejected and why, what you tried but could not verify or prove, and what you "
+    "would try next. Do not modify designs and do not submit anything."
+)
 
 
 @dataclass
@@ -39,6 +55,13 @@ class SlotRunReport:
     duration_s: float = 0.0
     admitted: List[str] = field(default_factory=list)          # IDs promoted into the real DB
     audit: Dict[str, Dict[str, str]] = field(default_factory=dict)  # promotion verdicts
+    resources: Optional[Dict[str, Any]] = None                  # enforced agent envelope (orchestrated mode)
+    nudge_rounds: int = 0                                       # continuation turns after an early hand-back
+    stop_reason: Optional[str] = None                           # timeout | completed | error (agent phase)
+    agent_s: float = 0.0                                        # agent phase incl. nudges; duration_s adds promotion
+    summary_turn: bool = False                                  # workspace/summary.md written by the agent
+    session_json_saved: bool = False                            # opencode_session.json (prompts + responses)
+    usage: Optional[Dict[str, Any]] = None                      # tokens and cost summed over the session's steps
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
@@ -46,6 +69,26 @@ class SlotRunReport:
     @property
     def ok(self) -> bool:
         return bool(self.admitted) and all(a["verdict"] == "PASS" for a in self.audit.values())
+
+
+def _usage_from_events(text: str) -> Dict[str, Any]:
+    """Sum tokens and cost over the `step_finish` events of an `opencode run --format json` transcript."""
+    u = {"input": 0, "output": 0, "reasoning": 0, "cache_write": 0, "cache_read": 0, "cost_usd": 0.0, "steps": 0}
+    for line in text.splitlines():
+        if '"step_finish"' not in line:
+            continue
+        try:
+            part = json.loads(line).get("part", {})
+        except (json.JSONDecodeError, ValueError):
+            continue
+        tok = part.get("tokens") or {}
+        u["input"] += int(tok.get("input") or 0); u["output"] += int(tok.get("output") or 0)
+        u["reasoning"] += int(tok.get("reasoning") or 0)
+        u["cache_write"] += int((tok.get("cache") or {}).get("write") or 0)
+        u["cache_read"] += int((tok.get("cache") or {}).get("read") or 0)
+        u["cost_usd"] += float(part.get("cost") or 0); u["steps"] += 1
+    u["cost_usd"] = round(u["cost_usd"], 4)
+    return u
 
 
 def _slot_info(d: DesignDB, spec_key: str) -> Dict[str, Any]:
@@ -62,7 +105,9 @@ def _slot_info(d: DesignDB, spec_key: str) -> Dict[str, Any]:
     return {"slot_dir": slot, "spec": spec, "verification": ver, "name": names[0] if names else None, "layers": layers}
 
 
-def render_slot_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path) -> str:
+def render_slot_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path,
+                          resources: Optional[Dict[str, Any]] = None) -> str:
+    """`resources` = the enforced envelope ({cpus, memory, wall_clock_min}); None when nothing is enforced."""
     spec, ver = info["spec"], info["verification"]
     slot_ref = info["name"] or spec_key
     ports = "\n".join(f"| `{p['name']}` | {p['dir']} | {p['width']} | {'signed' if p['signed'] else 'unsigned'} |"
@@ -100,6 +145,16 @@ statement unchanged. A proof that does not check is rejected with the Lean log �
 the proof, never the frozen files. A nicer spec formulation can be added with `add-spec` (skill
 `design-db-lean-spec`) — it must be proven equivalent to `Spec.Correct` and helps every later proof.
 """
+    compute_block = ""
+    if resources:
+        compute_block = f"""
+## Compute budget
+
+This run is confined to **{resources['cpus']:g} CPU cores and {resources['memory']} of RAM** (a container quota;
+`nproc` still reports the host's cores, so do not size parallel work from it) for **{resources['wall_clock_min']:g}
+minutes** of wall clock (`./remaining_time`). Gate checks (`spire db verify`/`insert`, `lake build`) are
+single-threaded; independent builds, simulations or evaluations may run in parallel within this budget.
+"""
     return f"""# Optimize design-DB slot `{slot_ref}`
 
 You optimize ONE slot of the Spire design DB — a library of verified implementations of the same
@@ -129,7 +184,7 @@ best admitted design's `design.py`. Iterate with
 with `spire db insert work/design.py --slot {slot_ref} --source {source}`. Inspect results with
 `spire db show {slot_ref} --pareto` — judge by what the DB reports, never by your own estimate.
 Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `design-db-insert`, …).
-{lean_block}
+{lean_block}{compute_block}
 ## Rules
 
 - Work only under `work/` (create it). **Never write into the candidate DB by hand** — use
@@ -280,22 +335,23 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
         raise DesignDBError("candidate entries may not contain symlinks")
     if method == "lean" and len(proofs) != 1:
         raise DesignDBError("Lean candidate must contain exactly one Proof.lean file")
+    proof = proofs[0] if method == "lean" and proofs else None   # lean-sat stores its generated proof as evidence only
     if not is_python:                        # Verilog source: nothing to stage, nothing executes
         if judge is not None:
-            return _judge_insert(judge, spec_key, design, proofs[0] if proofs else None,
+            return _judge_insert(judge, spec_key, design, proof,
                                  target_db=target_db, provenance=provenance)
         return insert_design(spec_key, design, source=provenance, db=target_db.root,
-                             proof=proofs[0] if proofs else None)
+                             proof=proof)
     import tempfile
     with tempfile.TemporaryDirectory(prefix="promote_",
                                      dir=str(judge.stage_root) if judge else None) as td:
         staged, names = _stage_candidate_source(entry, Path(td))
         if judge is not None:
-            return _judge_insert(judge, spec_key, staged, proofs[0] if proofs else None,
+            return _judge_insert(judge, spec_key, staged, proof,
                                  target_db=target_db, provenance=provenance)
         try:
             return insert_design(spec_key, staged, source=provenance, db=target_db.root,
-                                 proof=proofs[0] if proofs else None)
+                                 proof=proof)
         finally:
             for n in names:                  # a later candidate's same-named helper must reimport,
                 sys.modules.pop(n, None)     # not silently reuse this one from the module cache
@@ -340,8 +396,11 @@ def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: Desi
 def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_clock_min: float = 10,
                    source: str = "agent:rtl-slot", work_root: Optional[Path] = None,
                    opencode_bin: str = "opencode", kickoff: Optional[str] = None,
-                   mode: str = "single-container") -> SlotRunReport:
-    """Run one agent against a disposable slot DB, then promote candidates through the real gate."""
+                   mode: str = "single-container", agent_cpus: Optional[float] = None,
+                   agent_memory: Optional[str] = None) -> SlotRunReport:
+    """Run one agent against a disposable slot DB, then promote candidates through the real gate.
+    `agent_cpus` / `agent_memory` set the agent container's Docker quota (orchestrated mode; defaults 4 / 8g);
+    the enforced envelope is written into the agent's AGENTS.md and the run report."""
     from core.agent_backend import RunLimits
     from core.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox, make_judge_sandbox
 
@@ -359,8 +418,15 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     candidate_db = _copy_slot_db(d, spec_key, workdir)
     workspace = workdir / "workspace"
     (workspace / "work").mkdir(parents=True, exist_ok=True)
+    limits = {k: v for k, v in (("cpus", agent_cpus), ("memory", agent_memory)) if v is not None}
+    resources = None
+    if mode == "orchestrated":
+        resources = {"cpus": 4, "memory": "8g", **limits, "wall_clock_min": wall_clock_min}
+    elif limits:
+        print(f"warning: --agent-cpus/--agent-memory are enforced only in orchestrated mode; ignored ({limits})",
+              file=sys.stderr)
     (workspace / "AGENTS.md").write_text(render_slot_agents_md(
-        info, spec_key, source=source, db_root=candidate_db.root))
+        info, spec_key, source=source, db_root=candidate_db.root, resources=resources))
     # Orchestrated containers self-provision from the mounted repo (entrypoint_agent.sh installs
     # the submodule-pinned spire into the image venv at start); the Lean toolchain rides in as a
     # read-only mount of the host's ELAN_HOME until the image bakes it (handover stage 5).
@@ -378,9 +444,9 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
         elif info["verification"].get("method") == "lean":
             raise DesignDBError("orchestrated Lean slot needs `lake` on the host PATH "
                                 "(its ELAN_HOME is mounted into the containers)")
-    session_id = f"{workdir.name}-{os.getpid()}"        # container names must not collide across
+    session_id = f"{workdir.parent.name}-{workdir.name}-{os.getpid()}"   # container names must not collide across
     sandbox = make_agent_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
-                                 bootstrap=bootstrap) or LocalSandbox()  # concurrent runs (docker 125)
+                                 bootstrap=bootstrap, **limits) or LocalSandbox()  # concurrent runs (docker 125)
     yolo = os.environ.get("RTLSCOUT_OPENCODE_YOLO") == "1" or not getattr(sandbox, "runs_in_process", True)
     (workspace / "opencode.json").write_text(json.dumps(render_slot_opencode_config(model_arg, yolo), indent=2))
     provision_design_db_skills(workspace)
@@ -410,8 +476,32 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
                               SandboxSpec(workdir=workspace, network="provider",
                                           limits=RunLimits(wall_clock_s=wall_s),
                                           env={**env, **orch_env}, mounts_ro=orch_mounts_ro))
-    (workdir / "opencode_stdout.jsonl").write_text(res.stdout or "")
+    transcript = [res.stdout or ""]
+    oc_session = _extract_session_id(res.stdout or "")
+    deadline = t0 + wall_s if wall_s else None
+    def _continue(prompt: str, timeout_s: int, network: str = "provider"):
+        cont = (f'exec {shlex.quote(opencode_bin)} run --session {shlex.quote(oc_session)}{skip_perm} --format json '
+                f'-m {model_arg} --agent rtl "$1"')
+        return sandbox.run_command(["bash", "-c", cont, "opencode-rtl-slot", prompt],
+                                   SandboxSpec(workdir=workspace, network=network,
+                                               limits=RunLimits(wall_clock_s=max(1, timeout_s)),
+                                               env={**env, **orch_env}, mounts_ro=orch_mounts_ro))
+
+    nudges = 0                                           # nudge until the deadline; a quiet round is not "done"
+    while (oc_session and deadline is not None and not res.timed_out and nudges < NUDGE_MAX_ROUNDS
+           and deadline - time.time() > NUDGE_MIN_REMAINING_S):
+        res = _continue(SLOT_NUDGE_PROMPT, int(deadline - time.time()))
+        transcript.append(res.stdout or ""); nudges += 1
+    agent_s = round(time.time() - t0, 1)
+    stop_reason = "timeout" if res.timed_out else ("completed" if res.returncode == 0 else "error")
+    summary_ok = False
+    if oc_session:                                       # summary turn, outside the budget
+        sr = _continue(SLOT_SUMMARY_PROMPT, SUMMARY_TURN_TIMEOUT_S)
+        transcript.append(sr.stdout or ""); summary_ok = sr.returncode == 0 and (workspace / "summary.md").is_file()
+    (workdir / "opencode_stdout.jsonl").write_text("\n".join(transcript))
     (workdir / "opencode_stderr.txt").write_text(res.stderr or "")
+    session_saved = bool(oc_session) and _export_session(sandbox, workspace, {**env, **orch_env}, opencode_bin,
+                                                          oc_session, workdir / "opencode_session.json")
 
     judge = None
     if mode == "orchestrated":
@@ -423,8 +513,36 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
             env={**orch_env, "HOME": env["HOME"]}, mounts_ro=orch_mounts_ro, stage_root=stage_root)
     admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
                                             provenance=source, judge=judge)
+    _preserve_session_store(Path(env["HOME"]), workdir)  # keep the small session store, drop the ~100 MB HOME
+    shutil.rmtree(env["HOME"], ignore_errors=True)
     report = SlotRunReport(spec_key=spec_key, name=info["name"], method=info["verification"].get("method"), model=model,
                            workdir=str(workdir), returncode=res.returncode, timed_out=res.timed_out,
-                           duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit)
+                           duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit, resources=resources,
+                           nudge_rounds=nudges, stop_reason=stop_reason, agent_s=agent_s, summary_turn=summary_ok,
+                           session_json_saved=session_saved, usage=_usage_from_events("\n".join(transcript)))
     (workdir / "slot_run_report.json").write_text(json.dumps(report.to_dict(), indent=2))
     return report
+
+
+def _export_session(sandbox, workspace: Path, env: Dict[str, str], opencode_bin: str, sid: str, dest: Path) -> bool:
+    """`opencode export` of the whole session (prompts + responses) into `dest`; best effort, two attempts."""
+    from core.agent_backend import RunLimits
+    from core.sandbox import SandboxSpec
+    tmp = workspace / f"_export_{sid}.json"                    # a file, not a pipe: opencode's stdout truncates
+    for attempt in (1, 2):
+        try:
+            exp = sandbox.run_command(
+                ["bash", "-c", f"exec {shlex.quote(opencode_bin)} export {shlex.quote(sid)} > {shlex.quote(tmp.name)}",
+                 "opencode-export"],
+                SandboxSpec(workdir=workspace, network="none", limits=RunLimits(wall_clock_s=60), env=env))
+            out = tmp.read_text() if tmp.exists() else ""
+            brace = out.find("{")
+            if exp.returncode == 0 and brace != -1:
+                json.loads(out[brace:]); dest.write_text(out[brace:]); tmp.unlink(missing_ok=True)
+                return True
+        except (json.JSONDecodeError, ValueError, OSError):
+            pass
+        if attempt == 1:
+            time.sleep(2)
+    tmp.unlink(missing_ok=True)
+    return False
