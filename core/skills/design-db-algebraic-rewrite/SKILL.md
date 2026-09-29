@@ -11,6 +11,9 @@ you do not need SAT. Both the golden and your design are `Nat` functions of the 
 translation of your netlist unfolds to that `Nat` expression, and the rewrite is an identity you prove
 **once**, generically, and instantiate. The gate translates; **the proof is yours** — nothing generates it.
 
+One route among several: adapt it, combine it with the other recipe skills, or prove the design another way —
+the gate checks the final theorem, not the method.
+
 ## Recipe (yours to write; the examples follow it line by line)
 
 1. **Author with ordinary Spire arithmetic** (`*`, `+`, `-`, constant `<<`, slices). Let widths grow so no

@@ -318,13 +318,16 @@ def test_direct_orchestrated_mode_exposes_only_candidate_db(tmp_path, monkeypatc
     monkeypatch.setattr(sandbox_module, "make_judge_sandbox",
                         lambda mode, **kw: captured.update(judge_kwargs=kw) or RecordingSandbox())
     run_slot_agent(key, model="openrouter:fake/model", db=real.root,
-                   work_root=tmp_path / "run", mode="orchestrated")
+                   work_root=tmp_path / "run", mode="orchestrated", agent_cpus=8, agent_memory="16g")
     candidate_root = Path(captured["spec"].env["SPIREHDL_DB_PATH"])
     assert captured["mode"] == "orchestrated" and candidate_root.name == "candidate_db"
     assert candidate_root != real.root and not captured["spec"].mounts_rw
     # self-provisioning containers: bootstrap entrypoint + repo location for the startup install
     assert str(captured["factory"]["bootstrap"]).endswith(".devcontainer/entrypoint_agent.sh")
     assert str(captured["judge_kwargs"]["bootstrap"]).endswith(".devcontainer/entrypoint_agent.sh")
+    # the judge re-runs the gate the agent passed, so it gets the agent's envelope
+    assert (captured["factory"]["cpus"], captured["factory"]["memory"]) == (8, "16g")
+    assert (captured["judge_kwargs"]["cpus"], captured["judge_kwargs"]["memory"]) == (8, "16g")
     assert Path(captured["spec"].env["RTLSCOUT_REPO"]).is_dir()
     assert (tmp_path / "run" / "_promote").is_dir()
 

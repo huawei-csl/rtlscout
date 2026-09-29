@@ -23,7 +23,8 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 SKILL_NAMES = ("design-db-inspect", "design-db-insert", "design-db-eval",
                "design-db-dv-prep", "design-db-dispatch", "design-db-score",
                "design-db-lean-proof", "design-db-lean-spec", "design-db-structured-fold",
-               "design-db-algebraic-rewrite", "design-db-prefix-adder", "design-db-fp-multiplier")
+               "design-db-algebraic-rewrite", "design-db-prefix-adder", "design-db-fp-multiplier",
+               "design-db-booth-heap")
 
 
 def provision_design_db_skills(workspace: Path) -> Path:
@@ -134,7 +135,8 @@ lift it — no whole-design SAT), `design-db-algebraic-rewrite` (Karatsuba/Toom-
 unfold the circuit to Nat, prove the identity once, `omega`), `design-db-prefix-adder` (carry chains and
 Kogge-Stone-style prefix trees as `Scan`/`Fold`; carries by unrolling or re-association, `omega`),
 `design-db-fp-multiplier` (floating-point multipliers: an executable IEEE spec as a layer, `bv_decide` from the
-circuit to a datapath view with the product generalised, one `Nat` lemma per stage). Typical
+circuit to a datapath view with the product generalised, one `Nat` lemma per stage), `design-db-booth-heap`
+(radix-4 Booth rows for the fold recipe: half the rows of a signed product, same one-step proof). Typical
 loop: inspect → (dv-prep if needed) →
 dispatch per slot → inspect again to see what changed → for spire designs re-run
 `./evaluate_design` (it fires the `@from_design_db` decorators, so the score reflects the new

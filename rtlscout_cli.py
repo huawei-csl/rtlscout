@@ -60,9 +60,11 @@ def main(argv=None) -> int:
     f.add_argument("--mode", choices=("single-container", "orchestrated"), default="single-container",
                    help="[direct] run locally or in a fresh Docker container")
     f.add_argument("--agent-cpus", type=float, default=None,
-                   help="[direct, orchestrated] Docker CPU quota of the agent container (default 4); told to the agent")
+                   help="[direct, orchestrated] Docker CPU quota of the agent and judge containers (default 4); "
+                        "told to the agent")
     f.add_argument("--agent-memory", default=None,
-                   help="[direct, orchestrated] Docker memory limit of the agent container, e.g. 16g (default 8g)")
+                   help="[direct, orchestrated] Docker memory limit of the agent and judge containers, e.g. 16g "
+                        "(default 8g)")
 
     s = sub.add_parser("db-score", help="measure per-technology PPA on stored designs and "
                                         "annotate the DB (or --dry-run to just print numbers)")

@@ -223,4 +223,118 @@ theorem bwHeap_V_int (lx ly : List Bool) (sx sy : Bool) (h : ly.length = lx.leng
   simp only [Int.natCast_add, Int.natCast_mul, Int.ofNat_sub hp, Int.mul_sub, Int.mul_one] at hz
   omega
 
+-- ---------------------------------------------------------------------------------------------
+-- Fusing heaps: column-wise merge, e.g. the heaps of the four products of a dot product.
+
+theorem colVal_append (c d : List Bool) : colVal (c ++ d) = colVal c + colVal d := by
+  induction c with
+  | nil => simp [colVal]
+  | cons x xs ih => simp only [List.cons_append, colVal, ih]; omega
+
+def hadd : List (List Bool) → List (List Bool) → List (List Bool)
+  | [], H => H
+  | c :: cs, [] => c :: cs
+  | c :: cs, d :: ds => (c ++ d) :: hadd cs ds
+
+theorem hadd_V (H1 H2 : List (List Bool)) : V (hadd H1 H2) = V H1 + V H2 := by
+  induction H1 generalizing H2 with
+  | nil => simp [hadd, V]
+  | cons c cs ih =>
+    cases H2 with
+    | nil => simp [hadd, V]
+    | cons d ds => simp only [hadd, V, colVal_append, ih]; omega
+
+-- ---------------------------------------------------------------------------------------------
+-- The 3:2 compression `compress` of the skill (sum and carry appended at the END of their columns, which keeps
+-- the tree shallow); the body is its trace, so `stepAt<n> k H = applyAt k compress32 H` holds by `rfl`.
+
+def compress32 (r0 : List (List Bool)) : List (List Bool) :=
+    ((((((r0.headD default).tail).tail).tail) ++ ((xor (xor ((r0.headD default).headD default) (((r0.headD default).tail).headD default)) ((((r0.headD default).tail).tail).headD default)) :: [])) :: ((((r0.tail).headD default) ++ (((((r0.headD default).headD default) && (((r0.headD default).tail).headD default)) || (((((r0.headD default).tail).tail).headD default) && (xor ((r0.headD default).headD default) (((r0.headD default).tail).headD default)))) :: [])) :: ((r0.tail).tail)))
+
+theorem compress32_V (r : List (List Bool)) : V (compress32 r) = V r := by
+  have hc := col_split (r.headD default)
+  have hr := heap_split r
+  have hf := fa_ok ((r.headD default).headD default) ((r.headD default).tail.headD default)
+                   ((r.headD default).tail.tail.headD default)
+  simp only [compress32, V, colVal_append, colVal]
+  omega
+
+-- ---------------------------------------------------------------------------------------------
+-- Shapes: the column heights of a heap depend only on the schedule, never on the bits, so the final
+-- "at most two bits per column" is a computation on `List Nat` — no evaluation of the fold itself.
+
+def heights (H : List (List Bool)) : List Nat := H.map List.length
+
+/-- Height image of one 3:2 compression: three bits leave column 0, the sum returns, the carry enters column 1. -/
+def sc32 (m : List Nat) : List Nat := (m.headD 0 - 3 + 1) :: (m.tail.headD 0 + 1) :: m.tail.tail
+
+theorem compress32_heights (r : List (List Bool)) : heights (compress32 r) = sc32 (heights r) := by
+  rcases r with _ | ⟨c, _ | ⟨d, rest⟩⟩ <;> simp [compress32, sc32, heights] <;> omega
+
+-- The same compression with the sum and carry put at the HEAD of their columns (`cons(s, c0)` in Python): the
+-- value and height lemmas are identical; the hardware is deeper (each column becomes a chain). Kept for designs
+-- that want it, and as the pattern for a step of your own.
+def compress32h (r0 : List (List Bool)) : List (List Bool) :=
+  (((xor (xor ((r0.headD default).headD default) (((r0.headD default).tail).headD default)) ((((r0.headD default).tail).tail).headD default)) :: ((((r0.headD default).tail).tail).tail)) :: ((((((r0.headD default).headD default) && (((r0.headD default).tail).headD default)) || (((((r0.headD default).tail).tail).headD default) && (xor ((r0.headD default).headD default) (((r0.headD default).tail).headD default)))) :: ((r0.tail).headD default)) :: ((r0.tail).tail)))
+
+theorem compress32h_V (r : List (List Bool)) : V (compress32h r) = V r := by
+  have hc := col_split (r.headD default)
+  have hr := heap_split r
+  have hf := fa_ok ((r.headD default).headD default) ((r.headD default).tail.headD default)
+                   ((r.headD default).tail.tail.headD default)
+  simp only [compress32h, V, colVal]
+  omega
+
+theorem compress32h_heights (r : List (List Bool)) : heights (compress32h r) = sc32 (heights r) := by
+  rcases r with _ | ⟨c, _ | ⟨d, rest⟩⟩ <;> simp [compress32h, sc32, heights] <;> omega
+
+theorem applyAt_heights (f : List (List Bool) → List (List Bool)) (g : List Nat → List Nat)
+    (hf : ∀ r, heights (f r) = g (heights r)) (k : Nat) (H : List (List Bool)) :
+    heights (applyAt k f H) = applyAt k g (heights H) := by
+  induction k generalizing H with
+  | zero => exact hf H
+  | succ k ih =>
+    cases H with
+    | nil => rfl
+    | cons c cs => simp only [applyAt, heights, List.map] at ih ⊢; rw [ih]
+
+theorem foldl_heights (f : List (List Bool) → List (List Bool)) (g : List Nat → List Nat)
+    (hf : ∀ r, heights (f r) = g (heights r)) (s : List Nat) (H : List (List Bool)) :
+    heights (s.foldl (fun acc k => applyAt k f acc) H) = s.foldl (fun acc k => applyAt k g acc) (heights H) := by
+  induction s generalizing H with
+  | nil => rfl
+  | cons k ks ih => simp only [List.foldl]; rw [ih, applyAt_heights f g hf]
+
+theorem le2_of_heights (H : List (List Bool)) (h : (heights H).all (fun n => decide (n ≤ 2)) = true) :
+    ∀ c ∈ H, c.length ≤ 2 := by
+  intro c hc
+  have := List.all_eq_true.mp h c.length (List.mem_map_of_mem hc)
+  simpa using this
+
+/-- Final shape of a fold: check it on the heights (`rw [<init heights>]; decide`), never on the bits. -/
+theorem le2_of_fold (f : List (List Bool) → List (List Bool)) (g : List Nat → List Nat)
+    (hf : ∀ r, heights (f r) = g (heights r)) (s : List Nat) (H : List (List Bool))
+    (h : (s.foldl (fun acc k => applyAt k g acc) (heights H)).all (fun n => decide (n ≤ 2)) = true) :
+    ∀ c ∈ s.foldl (fun acc k => applyAt k f acc) H, c.length ≤ 2 :=
+  le2_of_heights _ (by rw [foldl_heights f g hf]; exact h)
+
+-- ---------------------------------------------------------------------------------------------
+-- The standard output `heap[:, 0] + heap[:, 1]`: two rows packed at width w, added at w+1, resized to w. State it
+-- on an abstract heap and instantiate `hy` with `rfl`, so the kernel never touches the circuit's fold term.
+
+theorem rows_out (H : List (List Bool)) (hle : ∀ c ∈ H, c.length ≤ 2) (w : Nat) (y : BitVec w)
+    (hy : y = SpireSemantics.resizeU w (SpireSemantics.addUU (w + 1) (pack w (H.map (fun x0 => x0.getD 0 default)))
+                                         (pack w (H.map (fun x1 => x1.getD 1 default))))) :
+    y.toNat = V H % 2 ^ w := by
+  have hrows := rows_V H hle
+  subst hy
+  have hP : 2 ^ w ∣ 2 ^ (w + 1) := Nat.pow_dvd_pow 2 (Nat.le_succ w)
+  have h0 : bitsToNat (H.map (fun x0 => x0.getD 0 default)) % 2 ^ w < 2 ^ (w + 1) :=
+    Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.two_pow_pos w)) (Nat.pow_le_pow_right (by decide) (Nat.le_succ w))
+  have h1 : bitsToNat (H.map (fun x1 => x1.getD 1 default)) % 2 ^ w < 2 ^ (w + 1) :=
+    Nat.lt_of_lt_of_le (Nat.mod_lt _ (Nat.two_pow_pos w)) (Nat.pow_le_pow_right (by decide) (Nat.le_succ w))
+  simp only [SpireSemantics.resizeU, SpireSemantics.addUU, BitVec.toNat_setWidth, BitVec.toNat_add, toNat_pack,
+             Nat.mod_eq_of_lt h0,
+             Nat.mod_eq_of_lt h1, Nat.mod_mod_of_dvd _ hP, ← Nat.add_mod, hrows]
+
 end BitHeap

@@ -272,14 +272,16 @@ _AGENT_IMAGE = "rtlscout-opencode:latest"
 
 
 def make_judge_sandbox(mode: str, *, session_id: str = "", work_root: Optional[Path] = None,
-                       run_index: int = 0, bootstrap: Optional[Path] = None) -> Sandbox:
-    """Build the judge-role Sandbox for the deployment mode (handover §3.1)."""
+                       run_index: int = 0, bootstrap: Optional[Path] = None, cpus: float = 4,
+                       memory: str = "8g") -> Sandbox:
+    """Build the judge-role Sandbox for the deployment mode (handover §3.1). The judge re-runs the gate the
+    agent passed, so it needs the agent's envelope: a Lean build that fits 16 GB can be OOM-killed at 8 GB."""
     if mode == "single-container":
         return LocalSandbox()
     if mode == "orchestrated":
         return ContainerSandbox(role="judge", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="none", cpus=4, memory="8g",
+                                image=_AGENT_IMAGE, network="none", cpus=cpus, memory=memory,
                                 bootstrap=bootstrap)
     raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")
 

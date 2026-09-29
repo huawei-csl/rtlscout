@@ -31,6 +31,9 @@ from spire.design_db.lean.structured import (IRComposite, Fold, Scan,
   `apply_at` / `take` / `drop` / `append` / `zip_with` and the bit ops `^ & | ~`. Any data-dependent branch
   must live inside those combinators, never in your code (that is what makes the step traceable without
   parsing Python). `apply_at(acc, k, f)` addresses position `k` (peels `k` elements) and applies `f` to the rest.
+  The index `k` supports `+`, `//` and `%` (Lean `+`, `/`, `%` on `Nat`), so one schedule entry can carry several
+  positions when a step addresses more than one place, e.g. `k // 256` and `k % 256`; the proofs evaluate them
+  with `Nat.reduceDiv` / `Nat.reduceMod`.
 - **`Fold(step, init, over)`** — unrolls at construction (that *is* the hardware) and keeps the recipe.
   Consume the result through slices, e.g. `out <<= fold[:, 0] + fold[:, 1]`.
 - **`Scan(step, init, over)`** — every accumulator, `init` first (`scan[k]` = after `k` steps): a carry chain
@@ -48,9 +51,10 @@ def fold0 (i : Inputs) : List (List Bool) := ([…] : List Nat).foldl (fun acc k
 ```
 `Structured` is design-agnostic. Everything about *your* design is in these three defs.
 
-### Proof recipe (write it yourself)
-1. **Name the traced step.** `def f (r0 : …) := <the lambda body, verbatim>` and
-   `theorem stepAt0_eq (k H) : stepAt0 k H = applyAt k f H := rfl`.
+### Proof recipe (one route that works; adapt it, combine it with others, or take your own)
+1. **Name the traced step.** If your step is the skill's `compress`, `stepAt0 k H = applyAt k compress32 H` holds
+   by `rfl` and the library has its lemmas (`compress32_V`, `compress32_heights`). Otherwise
+   `def f (r0 : …) := <the lambda body, verbatim>` and `theorem stepAt0_eq (k H) : stepAt0 k H = applyAt k f H := rfl`.
 2. **Pick the invariant `I`** your design preserves and prove `∀ r, I (f r) = I r` **on every shape** —
    the traced form is totalised (`headD default`, `tail`), so a "short" input is a legitimate case, not an
    error. Case-split the first few elements and finish with `simp`/`omega`.
@@ -64,9 +68,11 @@ def fold0 (i : Inputs) : List (List Bool) := ([…] : List Nat).foldl (fun acc k
    `omega`; the output edge is `rows_V`/`toNat_pack`/`toNat_bits` plus `omega` on the literal modulus. Widths are
    fixed, but `decide` over all operand pairs or `bv_decide` over one product stop scaling well before the widths of
    interest (fine at 4 bits and not at 10, for example); `decide` is best kept for Bool tables and shape lists.
-5. **Shape facts** (the lengths of the final structure) depend only on the schedule, not on the bits. A `rfl` makes
-   the kernel evaluate the whole fold and can get slow for large heaps; a lemma on how one step changes the column
-   lengths, lifted over the schedule, leaves only a small computation on the heights (`decide` on a list of `Nat`).
+5. **Shape facts** (the lengths of the final structure) depend only on the schedule, not on the bits, so check them
+   on the heights: `heights (init0 i) = [<column lengths>]` is `rfl` (no bits involved), and
+   `le2_of_fold compress32 sc32 compress32_heights` (or your step's height lemma) turns "every final column has
+   ≤ 2 bits" into a `decide` on a list of `Nat` along the schedule. A `rfl` on the final heap works too but makes
+   the kernel evaluate the whole fold, which gets slow for large heaps.
 6. Close with `BitVec.eq_of_toNat_eq` to reach the spec's BitVec equality.
 
 ## Part B — compressor trees (bit-heaps)
@@ -76,6 +82,14 @@ A bit-heap is `List (List Bool)` (column `k` has weight `2^k`); the invariant is
 - `colVal`, `V`; `fa_ok` (the full-adder identity, the only solver-like fact, 8 cases); `col_split`/`heap_split`
   (destructuring in the tracer's totalised form); `applyAt_V` (a value-preserving region op stays value-preserving
   under `applyAt`); `rows_V` (a ≤2-bit-per-column heap is the sum of its two rows — the final adder).
+- **The step:** `compress32` is the trace of the skill's `compress` (sum and carry appended at the end of their
+  columns — FIFO placement keeps the tree shallow), with `compress32_V` and `compress32_heights`; `compress32h`
+  is the head-placement variant (`cons(s, c0)`, `cons(carry, head(rest))` in Python — same lemmas, deeper
+  hardware since every column becomes a chain), kept for completeness and as the pattern for a step of your own.
+- **Shapes:** `heights`, `sc32` (the height image of one compression), `applyAt_heights`, `foldl_heights`,
+  `le2_of_heights`, `le2_of_fold` — the final "≤ 2 bits per column" as a computation on `List Nat`.
+- **Fusing heaps:** `hadd`/`hadd_V` merge two heaps column-wise (`V (hadd H1 H2) = V H1 + V H2`), e.g. the heaps
+  of the four products of a dot product plus an accumulator row via `addRowAt` — one heap, one fold, one adder.
 - **Input edges, for any width:** `ppHeap lx ly` / `ppHeap_V` — the unsigned partial-product heap of two bit lists
   is worth their product; `bwHeap lx sx ly sy` / `bwHeap_V_int` — the signed Baugh-Wooley heap (magnitude products,
   the two complemented cross rows at weight `2^m`, the sign product at `2^(2m)`) is worth
@@ -99,8 +113,8 @@ row `~(a[i] & b[n])` (i ascending) at offset `n`, the row `~(a[n] & b[j])` at of
 
 **What scales and what tends not to.** Everything above is a theorem instantiated at the width: `fold_V`, `ppHeap_V`,
 `bwHeap_V_int`, `rows_V` are proved once; the per-design lines (`compress0_V`, the shape, the edge, the packing) are
-the same text at every width, and the check time grows only with the evaluation of the unrolled fold — mostly the
-shape check when it is done by `rfl` (step 5). Finite enumeration tends not to scale — `decide` over all operand
+the same text at every width, and with the shape checked on the heights (step 5) nothing evaluates the fold
+itself. Finite enumeration tends not to scale — `decide` over all operand
 pairs, `bv_decide` over a whole product, `decide` over a large constant heap — it works at small widths and soon
 stops (fine at 4 bits, not at 10, for example). `decide` is fine for Bool tables (`fa_ok`) and the final shape list;
 `omega` for the linear arithmetic; nothing else needs a solver.
@@ -111,13 +125,17 @@ kept sign product, `+2^W` and `+2^(2W-1)`); the value is `a.toInt·b.toInt + 2^(
 `toInt_eq_bits`; then `eval_p` via `BitVec.eq_of_toInt_eq`, `toInt_eq_toNat_bmod`, `Int.emod_bmod`, `toInt_mul`,
 `toInt_signExtend_of_le` and one `omega` on the literal modulus.
 
+The examples are starting points, not templates to follow literally: a different compressor (4:2, half adders),
+a different placement, Booth-recoded rows, or a fused heap over several products all fit the same fold and only
+need their own step or initial-heap lemma; the gate checks the final theorem, nothing else.
+
 Worked examples (proved and admitted through the gate; axioms `[propext, Quot.sound]`, the signed one also
 `Classical.choice` from core's `Int`/`BitVec` lemmas):
 - `examples/mul4_compressor.py` — the design: `init` = partial products by column (2W columns, top one empty so
   carries never create a column), `over` = a greedy column schedule, `step` = one 3:2 compression via `apply_at`,
   output = `heap[:, 0] + heap[:, 1]`.
-- `examples/Mul4Proof.lean` — `compress0_V` (12 cases collapsed to `col_split`+`heap_split`+`fa_ok`+`omega`),
-  `fold_V`, `init_V` via `ppHeap_V` (`rfl` shape), `fold0_heights` by `rfl`, `eval_p_toNat`, `eval_p`.
+- `examples/Mul4Proof.lean` — `stepAt0_eq` by `rfl` against `compress32`, `fold_V`, `init_V` via `ppHeap_V`,
+  the shape via `init0_heights` (`rfl`) and `le2_of_fold` (`decide`), `eval_p_toNat`, `eval_p`.
 - `examples/bw4_signed.py` + `examples/Bw4Proof.lean` — the signed variant: same fold lemmas, `init_eq` by `rfl`,
-  `init_V` via `bwHeap_V_int`, `eval_p : (eval i).p = mulSS 8 i.a i.b`. The same text checks at 6 and 10 bits; at
-  larger widths the definitional unrolling of the fold in the shape `rfl` becomes the cost (see step 5).
+  `init_V` via `bwHeap_V_int`, `eval_p : (eval i).p = mulSS 8 i.a i.b`. The same text checks at every width we
+  tried (the scaling study in `metadocuments/scaling_study` runs it up to 24 bits signed and 48 unsigned).

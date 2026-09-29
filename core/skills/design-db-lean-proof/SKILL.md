@@ -3,12 +3,33 @@ name: design-db-lean-proof
 description: Start here for any Lean-gated slot — `spire db verify --workspace` gives the Lean workspace, write `D<hash>_Proof.lean` (through a spec layer, as a delta to an admitted design, by `bv_decide` for small bitwise or control logic, or by a simulation relation for clocked slots), `lake build`, then `spire db insert --proof`. Whole-design `bv_decide` has a width limit that depends on the operation (a multiplier of about ten bits already takes minutes, for example); for arithmetic restructurings consider the recipe skills design-db-structured-fold (compressor trees), design-db-algebraic-rewrite (identities), design-db-prefix-adder (adders).
 ---
 
-# Prove a candidate for a Lean-gated slot
+# Prove a candidate for a Lean-gated slot — overview and entry point
 
 A Lean-gated slot's oracle is a kernel-checked proof that your design equals the golden:
 `Spec.Correct D<hash>_Circuit.eval` (combinational: equal on every input) or
 `Spec.Correct D<hash>_Circuit.machine` (clocked: equal output trace on every input sequence).
 The gate translates your netlist to `D<hash>_Circuit.lean` itself; you supply only the proof.
+
+## What the library offers, and what it does not prescribe
+
+The gate checks one thing: the final theorem, from stored source, with the axioms audited. How you get there is
+open. The workspace gives you the frozen semantics, the golden, every spec layer (integer-level restatements of the
+slot, e.g. `Mmac`), every admitted design's circuit and proof (importable — a delta proof against one of them is
+often the shortest route), and the Lean modules admitted with `add-lean-module`. The recipe skills are proof
+routes that have worked, each with a library module and admitted examples:
+
+- `design-db-structured-fold` — designs that repeat one small step along a schedule (compressor, Wallace, Dadda,
+  Baugh-Wooley trees, fused dot-product heaps): author as a `Fold`, prove one step, lift it; generic heap lemmas.
+- `design-db-algebraic-rewrite` — Karatsuba, operand splitting, sharing across products, CSA fusion: prove the
+  identity once at the integer level (`SpireNat`).
+- `design-db-prefix-adder` — adders with an explicit carry recurrence (`Scan`/`Fold`), proved by re-association.
+- `design-db-lean-spec` — add a spec layer of your own when a better statement of the slot would help every proof.
+
+Treat them as starting points. Combining them (a fold whose initial heap is justified algebraically, a delta proof
+that reuses a recipe lemma), extending them (a new step, a new row encoding, a new library module admitted once),
+or taking a different approach altogether is expected and encouraged; the examples show one way, not the way.
+Whole-design `bv_decide` remains a fine tool where it terminates, and `generalize` on the parts that do not change
+(the products, say) often brings it back into range for the rest.
 
 ## Workflow
 

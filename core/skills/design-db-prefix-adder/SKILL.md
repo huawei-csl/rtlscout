@@ -11,6 +11,9 @@ computes the *same* carries by re-associating the `(g, p)` operator. Author the 
 keeps that structure (`Scan` → `scanl`, `Fold` over levels → `foldl`), and the proof is those two facts plus
 `omega`. The gate translates; **the proof is yours to write** — nothing generates it.
 
+One route among several: adapt it, combine it with the other recipe skills, or prove the design another way —
+the gate checks the final theorem, not the method.
+
 ## Author in Python
 
 ```python

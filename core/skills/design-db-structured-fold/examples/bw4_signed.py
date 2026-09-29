@@ -4,7 +4,7 @@ differs: the sign-row partial products are complemented and two correction const
 heap's value ≡ a·b (mod 2^8). Signed IO; the golden is `mulSS`."""
 from spire.expr import Bool, Const, SInt
 from spire.ir import Netlist
-from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+from spire.design_db.lean.structured import Fold, IRComposite, append, apply_at, cons, head, tail
 
 W = 4
 
@@ -23,7 +23,7 @@ def compress(region):                 # identical to the unsigned example
     y, c0 = head(c0), tail(c0)
     z, c0 = head(c0), tail(c0)
     s, carry = x ^ y ^ z, (x & y) | (z & (x ^ y))
-    return cons(cons(s, c0), cons(cons(carry, head(rest)), tail(rest)))
+    return cons(append(c0, cons(s, [])), cons(append(head(rest), cons(carry, [])), tail(rest)))   # FIFO
 
 
 def step(H, k):

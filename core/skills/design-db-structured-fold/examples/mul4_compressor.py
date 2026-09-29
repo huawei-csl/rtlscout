@@ -6,7 +6,7 @@ The proof is `Mul4Proof.lean` next to this file — written by hand, on top of t
 """
 from spire.expr import UInt
 from spire.ir import Netlist
-from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+from spire.design_db.lean.structured import Fold, IRComposite, append, apply_at, cons, head, tail
 
 W = 4
 
@@ -21,14 +21,15 @@ def schedule(heights):
 
 
 def compress(region):
-    """One 3:2 compression of the region's column 0; the carry goes to column 1. Straight-line, built only
-    from the generic combinators + bit ops, so it traces to Lean."""
+    """One 3:2 compression of the region's column 0; the sum and the carry go to the END of their columns
+    (FIFO keeps the tree shallow). Straight-line, generic combinators + bit ops only, so it traces to Lean and
+    matches `BitHeap.compress32`."""
     c0, rest = head(region), tail(region)
     x, c0 = head(c0), tail(c0)
     y, c0 = head(c0), tail(c0)
     z, c0 = head(c0), tail(c0)
     s, carry = x ^ y ^ z, (x & y) | (z & (x ^ y))
-    return cons(cons(s, c0), cons(cons(carry, head(rest)), tail(rest)))
+    return cons(append(c0, cons(s, [])), cons(append(head(rest), cons(carry, [])), tail(rest)))   # FIFO
 
 
 def step(H, k):

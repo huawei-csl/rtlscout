@@ -158,9 +158,11 @@ single-threaded; independent builds, simulations or evaluations may run in paral
     return f"""# Optimize design-DB slot `{slot_ref}`
 
 You optimize ONE slot of the Spire design DB — a library of verified implementations of the same
-subcircuit. Goal: propose structurally *different*, correct implementations that are cheaper (fewer
-transistors / AIG nodes, lower AIG depth) than what the slot holds. This is a disposable candidate
-DB; after you stop, the trusted host independently gates your submissions into the real library.
+subcircuit. Goal: propose structurally *different*, correct implementations that improve the slot's
+area/delay Pareto front. Area (transistors, AIG nodes) and delay (AIG depth) count equally: a design
+is worth submitting if it beats every admitted design on one of the two without losing on the other,
+or opens a new trade-off between them. This is a disposable candidate DB; after you stop, the
+trusted host independently gates your submissions into the real library.
 
 - spec_key: `{spec_key}`
 - slot directory: `{db_root}/v1/{spec_key}/` — `golden.v` (the reference), `spec.json` (port
@@ -182,7 +184,8 @@ Author in **spire** (this ecosystem's design language; Verilog is only the inter
 best admitted design's `design.py`. Iterate with
 `spire db verify work/design.py --slot {slot_ref}` (advisory PASS/FAIL, writes nothing), then submit
 with `spire db insert work/design.py --slot {slot_ref} --source {source}`. Inspect results with
-`spire db show {slot_ref} --pareto` — judge by what the DB reports, never by your own estimate.
+`spire db show {slot_ref} --pareto` — the non-dominated designs over area and delay, listed by area only
+for readability, no priority implied — and judge by what the DB reports, never by your own estimate.
 Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `design-db-insert`, …).
 {lean_block}{compute_block}
 ## Rules
@@ -399,8 +402,9 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
                    mode: str = "single-container", agent_cpus: Optional[float] = None,
                    agent_memory: Optional[str] = None) -> SlotRunReport:
     """Run one agent against a disposable slot DB, then promote candidates through the real gate.
-    `agent_cpus` / `agent_memory` set the agent container's Docker quota (orchestrated mode; defaults 4 / 8g);
-    the enforced envelope is written into the agent's AGENTS.md and the run report."""
+    `agent_cpus` / `agent_memory` set the Docker quota of the agent container and of the judge containers that
+    re-run the gate at promotion (orchestrated mode; defaults 4 / 8g); the enforced envelope is written into the
+    agent's AGENTS.md and the run report."""
     from core.agent_backend import RunLimits
     from core.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox, make_judge_sandbox
 
@@ -509,7 +513,7 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
         stage_root.mkdir(exist_ok=True)
         judge = JudgeContext(
             sandbox=make_judge_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
-                                       bootstrap=bootstrap),
+                                       bootstrap=bootstrap, **limits),
             env={**orch_env, "HOME": env["HOME"]}, mounts_ro=orch_mounts_ro, stage_root=stage_root)
     admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
                                             provenance=source, judge=judge)
