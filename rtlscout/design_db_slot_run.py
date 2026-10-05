@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 from spire.design_db import DesignDB, DesignDBError, insert_design
 from spire.design_db.verify import VerificationError
 
+from rtlscout import paths
 from rtlscout.design_db_skills import provision_design_db_skills
 from rtlscout.opencode_backend import (NUDGE_MIN_REMAINING_S, SUMMARY_TURN_TIMEOUT_S, _PROVIDER_ENV,
                                    _extract_session_id, _permissions, _preserve_session_store,
@@ -200,8 +201,8 @@ Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `desig
 
 
 def _dotenv_value(name: str) -> Optional[str]:
-    dotenv = Path(__file__).resolve().parent.parent / ".env"
-    if not dotenv.exists():
+    dotenv = paths.env_file()
+    if dotenv is None:
         return None
     for line in dotenv.read_text().splitlines():
         if line.startswith(f"{name}=") and "your-" not in line:
@@ -434,7 +435,7 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     # Orchestrated containers self-provision from the mounted repo (entrypoint_agent.sh installs
     # the submodule-pinned spire into the image venv at start); the Lean toolchain rides in as a
     # read-only mount of the host's ELAN_HOME until the image bakes it (handover stage 5).
-    repo_root = Path(__file__).resolve().parent.parent
+    repo_root = paths.workspace_root()
     bootstrap = repo_root / ".devcontainer" / "entrypoint_agent.sh" if mode == "orchestrated" else None
     orch_env: Dict[str, str] = {}
     orch_mounts_ro: tuple = ()
