@@ -17,8 +17,10 @@ import sys
 from pathlib import Path
 from typing import Any, Dict
 
+from rtlscout import paths
+
 SKILLS_SRC = Path(__file__).resolve().parent / "skills"
-_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REPO_ROOT = paths.workspace_root()
 
 SKILL_NAMES = ("design-db-inspect", "design-db-insert", "design-db-eval",
                "design-db-dv-prep", "design-db-dispatch", "design-db-score",
@@ -39,7 +41,7 @@ def provision_design_db_skills(workspace: Path) -> Path:
         "#!/usr/bin/env bash\n"
         "# Technology-PPA scoring for stored slot designs (annotates unless --dry-run).\n"
         f'cd "{_REPO_ROOT}" >/dev/null 2>&1\n'
-        f'exec "{sys.executable}" rtlscout_cli.py db-score "$@"\n'
+        f'exec "{sys.executable}" -m rtlscout.containers db-score "$@"\n'
     )
     wrapper.chmod(0o755)
     return dest
