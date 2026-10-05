@@ -144,6 +144,41 @@ def _mean(xs: List[float]) -> Optional[float]:
     return None if not xs else sum(xs) / len(xs)
 
 
+def _phase_run_values(rec: Dict[str, Any], phase: str, metric: str) -> List[float]:
+    """Per-run best values (passed runs only) behind a phase's stats."""
+    runs = ((rec or {}).get(phase) or {}).get("runs") or []
+    return [r[f"best_{metric}"] for r in runs
+            if r.get("passed") and r.get(f"best_{metric}") is not None]
+
+
+def _phase_mean(rec: Dict[str, Any], phase: str, metric: str) -> Optional[float]:
+    """Mean of the per-run bests (n=1 -> identical to the best)."""
+    vals = _phase_run_values(rec, phase, metric)
+    return (sum(vals) / len(vals)) if vals else _phase_best(rec, phase, metric)
+
+
+def _ltx_stat_num(x: float) -> str:
+    """Stat-suffix number: values >=1000 as 3-significant-digit k-form (14.5k)."""
+    if abs(x) >= 1000:
+        k = abs(x) / 1000
+        d = 0 if k >= 100 else 1 if k >= 10 else 2
+        return f"{x / 1000:.{d}f}k"
+    return f"{x:.0f}"
+
+
+def _ltx_stat_suffix(rec: Dict[str, Any], phase: str, metric: str) -> str:
+    r"""`` {\scriptsize$\mu{\pm}\sigma$}`` across the n per-run bests; empty
+    below n=2 (single-run tables look exactly as before)."""
+    vals = _phase_run_values(rec, phase, metric)
+    if len(vals) < 2:
+        return ""
+    import statistics
+    mu = statistics.mean(vals)
+    sd = statistics.stdev(vals)
+    return (r" {\scriptsize$" + _ltx_stat_num(mu) + r"{\pm}"
+            + _ltx_stat_num(sd) + r"$}")
+
+
 # ---------------------------------------------------------------------------
 # Table 1: best per case × phase
 # ---------------------------------------------------------------------------
@@ -191,6 +226,8 @@ def _render_best_table(summary: Dict[str, Any], metric: str) -> str:
         "s_base": 0, "s_final": 0, "p1s": 0, "p2s": 0,
         "rtlr_v": 0, "rtlr_s": 0,
     }
+    totals_m = {k: 0.0 for k in ("p1v", "p2v", "p1s", "p2s",
+                                 "v_final", "s_final")}
     # Per-case percentages for the mean row (equal weight per case).
     pct_lists = {
         "dv12": [], "ds12": [], "v_rtlr": [], "s_rtlr": [], "svref": [],
@@ -208,22 +245,29 @@ def _render_best_table(summary: Dict[str, Any], metric: str) -> str:
         p2v = _phase_best(v, "phase2", metric) if has_phase2 else None
         p1s = _phase_best(s, "phase1", metric)
         p2s = _phase_best(s, "phase2", metric) if has_phase2 else None
-        dv12 = _delta(p2v, p1v) if has_phase2 else None
-        ds12 = _delta(p2s, p1s) if has_phase2 else None
-        # Cross-language delta: SpireHDL P2 best vs Verilog P2 best. Both went
+        # Δ columns compare per-run MEANS (identical to best at n=1).
+        p1v_m = _phase_mean(v, "phase1", metric)
+        p2v_m = _phase_mean(v, "phase2", metric) if has_phase2 else None
+        p1s_m = _phase_mean(s, "phase1", metric)
+        p2s_m = _phase_mean(s, "phase2", metric) if has_phase2 else None
+        dv12 = _delta(p2v_m, p1v_m) if has_phase2 else None
+        ds12 = _delta(p2s_m, p1s_m) if has_phase2 else None
+        # Cross-language delta: Spire P2 best vs Verilog P2 best. Both went
         # through the same Phase 1 + Phase 2 pipeline, so this isolates the
         # language/framework contribution from the agent's contribution. When
         # no phase2 is run, falls back to phase1 on both sides.
         s_final = p2s if has_phase2 and p2s is not None else p1s
         v_final = p2v if has_phase2 and p2v is not None else p1v
-        svref = _delta(s_final, v_final)
+        s_final_m = p2s_m if has_phase2 and p2s_m is not None else p1s_m
+        v_final_m = p2v_m if has_phase2 and p2v_m is not None else p1v_m
+        svref = _delta(s_final_m, v_final_m)
 
         rtlr = _load_rtlr_targets(
             v.get("benchmark_path") or s.get("benchmark_path"))[metric]
         # vs.\ RTLR normally; vs.\ the language's own Base when there is no
         # RTLR target (transistors).
-        v_rtlr  = _delta(v_final, v_base if vs_base else rtlr)
-        s_rtlr  = _delta(s_final, s_base if vs_base else rtlr)
+        v_rtlr  = _delta(v_final_m, v_base if vs_base else rtlr)
+        s_rtlr  = _delta(s_final_m, s_base if vs_base else rtlr)
 
         row = [case_id, f"`{module}`",
                _fmt_int(v_base), _fmt_int(rtlr),
@@ -241,15 +285,21 @@ def _render_best_table(summary: Dict[str, Any], metric: str) -> str:
         if v_base is not None and v_final is not None:
             totals["v_base"]  += v_base
             totals["v_final"] += v_final
+            totals_m["v_final"] += v_final_m
             if p1v is not None: totals["p1v"] += p1v
+            if p1v_m is not None: totals_m["p1v"] += p1v_m
             if has_phase2 and p2v is not None: totals["p2v"] += p2v
+            if has_phase2 and p2v_m is not None: totals_m["p2v"] += p2v_m
             if rtlr is not None: totals["rtlr_v"] += rtlr
             has_any = True
         if s_base is not None and s_final is not None:
             totals["s_base"]  += s_base
             totals["s_final"] += s_final
+            totals_m["s_final"] += s_final_m
             if p1s is not None: totals["p1s"] += p1s
+            if p1s_m is not None: totals_m["p1s"] += p1s_m
             if has_phase2 and p2s is not None: totals["p2s"] += p2s
+            if has_phase2 and p2s_m is not None: totals_m["p2s"] += p2s_m
             if rtlr is not None: totals["rtlr_s"] += rtlr
             has_any = True
 
@@ -264,13 +314,13 @@ def _render_best_table(summary: Dict[str, Any], metric: str) -> str:
         rtlr_sum_display = _fmt_int(totals["rtlr_v"] or totals["rtlr_s"] or None)
         # Δ-vs-reference sum: denominator is the summed Base (Δ vs B) when there
         # is no RTLR target, else the summed RTLR target (Δ vs R).
-        v_rtlr_sum = _delta(totals["v_final"],
+        v_rtlr_sum = _delta(totals_m["v_final"],
                             (totals["v_base"] if vs_base else totals["rtlr_v"]) or None)
-        s_rtlr_sum = _delta(totals["s_final"],
+        s_rtlr_sum = _delta(totals_m["s_final"],
                             (totals["s_base"] if vs_base else totals["rtlr_s"]) or None)
-        dv12_sum = _delta(totals["p2v"] or None, totals["p1v"] or None) if has_phase2 else None
-        ds12_sum = _delta(totals["p2s"] or None, totals["p1s"] or None) if has_phase2 else None
-        svref_sum = _delta(totals["s_final"], totals["v_final"] or None)
+        dv12_sum = _delta(totals_m["p2v"] or None, totals_m["p1v"] or None) if has_phase2 else None
+        ds12_sum = _delta(totals_m["p2s"] or None, totals_m["p1s"] or None) if has_phase2 else None
+        svref_sum = _delta(totals_m["s_final"], totals_m["v_final"] or None)
 
         # Sum row: absolute totals + sum-derived deltas (weighted by case size).
         row = ["**sum**", "",
@@ -403,36 +453,34 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
     # (Δ vs B) instead of against RTLR (Δ vs R), which would be all em-dash.
     vs_base = metric == "transistors"
 
-    # Column order (group-aware):
-    #   1. Case, 2. Module, 3. RTLR (shared paper target),
-    #   4–8.  Verilog group: Base, P1, P2, Δ_{1→2}, Δ_{vs R/B}
-    #   9–13. SpireHDL group: Base, P1, P2, Δ_{1→2}, Δ_{vs R/B}
-    #  14.    Cross: Δ_{S/V} (SpireHDL final best vs Verilog reference baseline)
+    # Column order (group-aware; the Module column lives only in the
+    # markdown twin — the paper table identifies cases by number alone):
+    #   1. Case, 2. RTLR (shared paper target),
+    #   3–7.  Verilog group: Base, P1, P2, Δ_{1→2}, Δ_{vs R/B}
+    #   8–12. Spire group: Base, P1, P2, Δ_{1→2}, Δ_{vs R/B}
+    #  13.    Cross: Δ_{S/V} (Spire final best vs Verilog reference baseline)
     # Phase-2 columns (P2 and Δ_{1→2}) collapse to absent when phases=1.
     per_lang_cols = 5 if has_phase2 else 3   # Base, P1, [P2, Δ12,] ΔR
-    n_cols = 3 + 2 * per_lang_cols + 1       # +1 for cross-language Δ_S/V
-    aligns = ["l", "l"] + ["r"] * (n_cols - 2)
+    # The RTLR column exists only when the paper provides targets (dropped
+    # for transistors instead of rendering an all-em-dash column).
+    n_cols = (1 if vs_base else 2) + 2 * per_lang_cols + 1  # +1 for Δ_S/V
+    # Tight spec: no outer padding, 5pt between numeric columns — the wide
+    # table then survives \resizebox{\textwidth} with a larger effective font.
+    colspec = ("@{}l@{}" + "@{\\hspace{5pt}}".join(["r"] * (n_cols - 1)) + "@{}")
 
     # Headers: two rows — a top "group" row and a bottom "field" row.
     # \cmidrule(lr){from-to} draws a horizontal line under each spanned group.
-    blank = ""
-    verilog_span_from = 4
+    verilog_span_from = 2 if vs_base else 3
     verilog_span_to = verilog_span_from + per_lang_cols - 1
     spirehdl_span_from = verilog_span_to + 1
     spirehdl_span_to = spirehdl_span_from + per_lang_cols - 1
 
-    group_row = ([blank, blank, blank,
-                  r"\multicolumn{" + str(per_lang_cols) + r"}{c}{\textbf{Verilog}}",
-                  r"\multicolumn{" + str(per_lang_cols) + r"}{c}{\textbf{SpireHDL}}",
-                  blank])
-    # Compact group row uses one cell per multicol, so flatten:
-    # (we emit per_lang_cols cells but only the first carries content; LaTeX's
-    # \multicolumn consumes the right number of cells in the row separator.)
-    # The row written below has 3 leading blanks + 1 multicol + 1 multicol + 1 trailing blank
-    # = 3 + 1 + 1 + 1 = 6 LaTeX-cell positions, spanning 14 real columns.
-    group_cells = ["", "", "",
+    # Compact group row uses one cell per multicol:
+    # 2 leading blanks + 1 multicol + 1 multicol + 1 trailing blank
+    # = 5 LaTeX-cell positions, spanning the real column count.
+    group_cells = [""] * (1 if vs_base else 2) + [
                    r"\multicolumn{" + str(per_lang_cols) + r"}{c}{\textbf{Ours (Verilog)}}",
-                   r"\multicolumn{" + str(per_lang_cols) + r"}{c}{\textbf{Ours (SpireHDL)}}",
+                   r"\multicolumn{" + str(per_lang_cols) + r"}{c}{\textbf{Ours (Spire)}}",
                    ""]
     cmidrule = (r"\cmidrule(lr){" + f"{verilog_span_from}-{verilog_span_to}" + "} "
                 r"\cmidrule(lr){" + f"{spirehdl_span_from}-{spirehdl_span_to}" + "}")
@@ -444,7 +492,7 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
     field_labels_lang += [r"$\Delta_\text{vs B}$" if vs_base
                           else r"$\Delta_\text{vs R}$"]
 
-    header_row2 = (["Case", "Module", "RTLR"]
+    header_row2 = ([r"\#"] + ([] if vs_base else ["RTLR"])
                    + field_labels_lang + field_labels_lang
                    + [r"$\Delta_\text{S/V}$"])
 
@@ -463,9 +511,8 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
             summary.get("cost_metric") in ("yosys_transistors", "transistors"))
         if objective_is_transistors:
             obj_note = (
-                r"Transistor count \emph{is} the optimization objective here "
-                r"(\texttt{--cost-metric yosys\_transistors}); wires/cells in the "
-                r"companion tables are side stats from the same Yosys \texttt{synth} pass."
+                r"Counts are Yosys's post-\texttt{synth} CMOS transistor "
+                r"estimate (\texttt{stat -tech cmos})."
             )
         else:
             obj_note = (
@@ -477,33 +524,47 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
         cap = (
             r"Best per-phase Yosys transistor count on the 14 RTLRewriter cases. "
             + obj_note + " "
-            + r"\textbf{Base}: shipped baseline; \textbf{P1} uses "
-            r"\texttt{@arithmetic\_optimized}, \textbf{P2} adds "
-            r"\texttt{@abc\_optimized}/\texttt{@mockturtle\_optimized} and seeds from P1. "
+            + r"\textbf{Base}: shipped baseline; \textbf{P1} is decorator-free "
+            r"structural exploration, \textbf{P2} enables "
+            r"\texttt{@arithmetic\_optimized}/\texttt{@abc\_optimized} and seeds from P1. "
             r"$\Delta_{1\!\to\!2}$ within-language P1$\to$P2; "
             r"$\Delta_\text{vs B}$ final best vs.\ that language's own \textbf{Base}; "
-            r"$\Delta_\text{S/V}$ SpireHDL P2 vs.\ Verilog P2 (cross-language, same pipeline). "
+            r"$\Delta_\text{S/V}$ Spire P2 vs.\ Verilog P2 (cross-language, same pipeline). "
             r"The RTLRewriter paper reports no transistor target, so the "
-            r"\textbf{RTLR} column is em-dash and $\Delta_\text{vs B}$ takes the "
+            r"RTLR column is omitted and $\Delta_\text{vs B}$ takes the "
             r"place of the cell table's $\Delta_\text{vs R}$. "
             r"Negative $=$ reduction; \textbf{bold} $=$ strict row minimum, "
             r"\underline{underline} $=$ tied for minimum."
         )
     else:
         cap = (
-            r"Best per-phase Yosys " + metric + r" count on the 14 RTLRewriter cases. "
+            r"Best per-phase Yosys " + metric.rstrip("s") + r" count on the 14 RTLRewriter cases. "
             r"\textbf{Base}: shipped baseline; \textbf{RTLR}: paper target; "
-            r"\textbf{P1} uses \texttt{@arithmetic\_optimized}, \textbf{P2} adds "
-            r"\texttt{@abc\_optimized}/\texttt{@mockturtle\_optimized} and seeds from P1. "
+            r"\textbf{P1} is decorator-free structural exploration, \textbf{P2} enables "
+            r"\texttt{@arithmetic\_optimized}/\texttt{@abc\_optimized} and seeds from P1. "
             r"$\Delta_{1\!\to\!2}$ within-language P1$\to$P2; $\Delta_\text{vs R}$ vs.\ RTLR; "
-            r"$\Delta_\text{S/V}$ SpireHDL P2 vs.\ Verilog P2 (cross-language, same pipeline). "
+            r"$\Delta_\text{S/V}$ Spire P2 vs.\ Verilog P2 (cross-language, same pipeline). "
             r"Negative $=$ reduction; \textbf{bold} $=$ strict row minimum, "
             r"\underline{underline} $=$ tied for minimum."
         )
+    n_runs = max((len(_phase_run_values(results[c].get(l, {}), p, metric))
+                  for c in results for l in ("verilog", "spirehdl")
+                  for p in ("phase1", "phase2")), default=0)
+    # Order: cell formatting (incl. the agent-cell mean+-std), footer rows,
+    # then the one rule that covers every percentage in the table.
+    if n_runs >= 2:
+        cap += (r" Agent cells additionally show mean$\pm$std of the "
+                r"per-repetition bests across $n{=}" + str(n_runs) +
+                r"$ repetitions; the leading number is the best repetition.")
+    cap += (r" $\Sigma$: column totals; $\Delta\Sigma$: $\Delta$ between the "
+            r"totals; $\mu\Delta$: mean of the per-case $\Delta$.")
+    if n_runs >= 2:
+        cap += (r" All percentages are computed from the means of the "
+                r"per-repetition bests.")
     out.append(r"\caption{" + cap + r"}")
     out.append(r"\label{tab:best-" + metric + "}")
     out.append(r"\resizebox{\textwidth}{!}{%")
-    out.append(r"\begin{tabular}{" + "".join(aligns) + "}")
+    out.append(r"\begin{tabular}{" + colspec + "}")
     out.append(r"\toprule")
     out.append(" & ".join(group_cells) + r" \\")
     out.append(cmidrule)
@@ -515,7 +576,10 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
         "s_base": 0, "s_final": 0, "p1s": 0, "p2s": 0,
         "rtlr_v": 0, "rtlr_s": 0,
     }
-    pct_lists = {"dv12": [], "ds12": [], "v_rtlr": [], "s_rtlr": [], "svref": []}
+    totals_m = {k: 0.0 for k in ("p1v", "p2v", "p1s", "p2s",
+                                 "v_final", "s_final")}
+    pct_lists = {"dv12": [], "ds12": [], "v_rtlr": [], "s_rtlr": [], "svref": [],
+                 "p1v_b": [], "p2v_b": [], "p1s_b": [], "p2s_b": []}
     has_any = False
 
     for case_id in sorted(results, key=_case_sort_key):
@@ -529,20 +593,33 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
         p2v = _phase_best(v, "phase2", metric) if has_phase2 else None
         p1s = _phase_best(s, "phase1", metric)
         p2s = _phase_best(s, "phase2", metric) if has_phase2 else None
-        dv12 = _delta(p2v, p1v) if has_phase2 else None
-        ds12 = _delta(p2s, p1s) if has_phase2 else None
-        # Cross-language delta: SpireHDL P2 vs Verilog P2 (same pipeline both
+        # Δ columns compare per-run MEANS (identical to best at n=1).
+        p1v_m = _phase_mean(v, "phase1", metric)
+        p2v_m = _phase_mean(v, "phase2", metric) if has_phase2 else None
+        p1s_m = _phase_mean(s, "phase1", metric)
+        p2s_m = _phase_mean(s, "phase2", metric) if has_phase2 else None
+        # P2 seeds from P1, so an empty P2 (no valid surviving result)
+        # silently carries the P1 best forward, entering every aggregate.
+        if has_phase2 and p2v is None and p1v is not None:
+            p2v, p2v_m = p1v, p1v_m
+        if has_phase2 and p2s is None and p1s is not None:
+            p2s, p2s_m = p1s, p1s_m
+        dv12 = _delta(p2v_m, p1v_m) if has_phase2 else None
+        ds12 = _delta(p2s_m, p1s_m) if has_phase2 else None
+        # Cross-language delta: Spire P2 vs Verilog P2 (same pipeline both
         # sides) — isolates the language contribution from the agent's.
         s_final = p2s if has_phase2 and p2s is not None else p1s
         v_final = p2v if has_phase2 and p2v is not None else p1v
-        svref = _delta(s_final, v_final)
+        s_final_m = p2s_m if has_phase2 and p2s_m is not None else p1s_m
+        v_final_m = p2v_m if has_phase2 and p2v_m is not None else p1v_m
+        svref = _delta(s_final_m, v_final_m)
 
         rtlr = _load_rtlr_targets(
             v.get("benchmark_path") or s.get("benchmark_path"))[metric]
         # Δ-vs-reference column: vs.\ RTLR normally, vs.\ the language's own
         # Base when there is no RTLR target (transistors) — see `vs_base`.
-        v_rtlr = _delta(v_final, v_base if vs_base else rtlr)
-        s_rtlr = _delta(s_final, s_base if vs_base else rtlr)
+        v_rtlr = _delta(v_final_m, v_base if vs_base else rtlr)
+        s_rtlr = _delta(s_final_m, s_base if vs_base else rtlr)
 
         # Per-row winner highlight on the absolute-count columns
         # (RTLR + the four agent results + the two baselines). Strict minimum
@@ -561,17 +638,22 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
             return (r"\textbf{" + formatted + r"}") if _n == 1 \
                 else (r"\underline{" + formatted + r"}")
 
-        row = [_latex_escape(case_id), _ltx_mod(module),
-               _mark("rtlr", _ltx_int(rtlr)),
-               _mark("v_base", _ltx_int(v_base)),
-               _mark("p1v", _ltx_int(p1v))]
+        # Agent-result cells carry a mean±std annotation of the per-run bests
+        # (n>=2 runs); the winner highlight marks the best value alone.
+        row = [case_id.replace("case", "")]   # number-only row label
+        if not vs_base:
+            row.append(_mark("rtlr", _ltx_int(rtlr)))
+        row += [_mark("v_base", _ltx_int(v_base)),
+               _mark("p1v", _ltx_int(p1v)) + _ltx_stat_suffix(v, "phase1", metric)]
         if has_phase2:
-            row += [_mark("p2v", _ltx_int(p2v)), _ltx_pct(dv12)]
+            row += [_mark("p2v", _ltx_int(p2v)) + _ltx_stat_suffix(v, "phase2", metric),
+                    _ltx_pct(dv12)]
         row += [_ltx_pct(v_rtlr),
                 _mark("s_base", _ltx_int(s_base)),
-                _mark("p1s", _ltx_int(p1s))]
+                _mark("p1s", _ltx_int(p1s)) + _ltx_stat_suffix(s, "phase1", metric)]
         if has_phase2:
-            row += [_mark("p2s", _ltx_int(p2s)), _ltx_pct(ds12)]
+            row += [_mark("p2s", _ltx_int(p2s)) + _ltx_stat_suffix(s, "phase2", metric),
+                    _ltx_pct(ds12)]
         row += [_ltx_pct(s_rtlr), _ltx_pct(svref)]
         out.append(" & ".join(row) + r" \\")
 
@@ -583,13 +665,24 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
             totals["v_final"] += v_final
         if s_final is not None:
             totals["s_final"] += s_final
+        for key, val in (("p1v", p1v_m), ("p2v", p2v_m), ("p1s", p1s_m),
+                         ("p2s", p2s_m), ("v_final", v_final_m),
+                         ("s_final", s_final_m)):
+            if val is not None:
+                totals_m[key] += val
         if rtlr is not None and v_final is not None:
             totals["rtlr_v"] += rtlr
         if rtlr is not None and s_final is not None:
             totals["rtlr_s"] += rtlr
         for key, val in (("dv12", dv12), ("ds12", ds12),
                           ("v_rtlr", v_rtlr), ("s_rtlr", s_rtlr),
-                          ("svref", svref)):
+                          ("svref", svref),
+                          # P1/P2 vs the VERILOG Base for both languages, so
+                          # the two blocks' footer deltas compare directly.
+                          ("p1v_b", _delta(p1v_m, v_base)),
+                          ("p2v_b", _delta(p2v_m, v_base)),
+                          ("p1s_b", _delta(p1s_m, v_base)),
+                          ("p2s_b", _delta(p2s_m, v_base))):
             if val is not None:
                 pct_lists[key].append(val)
         has_any = True
@@ -600,16 +693,16 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
         # there is no RTLR target, else the summed RTLR target (Δ vs R).
         v_ref_sum = totals["v_base"] if vs_base else totals["rtlr_v"]
         s_ref_sum = totals["s_base"] if vs_base else totals["rtlr_s"]
-        sum_v_rtlr_pct = (_delta(totals["v_final"], v_ref_sum)
+        sum_v_rtlr_pct = (_delta(totals_m["v_final"], v_ref_sum)
                           if v_ref_sum else None)
-        sum_s_rtlr_pct = (_delta(totals["s_final"], s_ref_sum)
+        sum_s_rtlr_pct = (_delta(totals_m["s_final"], s_ref_sum)
                           if s_ref_sum else None)
-        sum_svref_pct = (_delta(totals["s_final"], totals["v_final"])
-                         if totals["v_final"] else None)
-        sum_dv12_pct = (_delta(totals["p2v"], totals["p1v"])
-                        if has_phase2 and totals["p1v"] else None)
-        sum_ds12_pct = (_delta(totals["p2s"], totals["p1s"])
-                        if has_phase2 and totals["p1s"] else None)
+        sum_svref_pct = (_delta(totals_m["s_final"], totals_m["v_final"])
+                         if totals_m["v_final"] else None)
+        sum_dv12_pct = (_delta(totals_m["p2v"], totals_m["p1v"])
+                        if has_phase2 and totals_m["p1v"] else None)
+        sum_ds12_pct = (_delta(totals_m["p2s"], totals_m["p1s"])
+                        if has_phase2 and totals_m["p1s"] else None)
 
         # Sum row uses the SAME winner-highlight convention as the data rows:
         # \textbf{} the strict row minimum over the absolute-count columns,
@@ -633,33 +726,51 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
             return (r"\textbf{" + formatted + r"}") if _n == 1 \
                 else (r"\underline{" + formatted + r"}")
 
-        sum_row = [r"\textbf{sum}", "",
-                   # `or None` → em-dash when no RTLR target exists (transistors),
-                   # rather than a misleading 0.
-                   _smark("rtlr", _ltx_int(totals["rtlr_v"] or None)),
-                   _smark("v_base", _ltx_int(totals["v_base"])),
+        sum_row = [r"\textbf{$\Sigma$}"]
+        if not vs_base:
+            # `or None` → em-dash if a case lacked a target, not a misleading 0
+            sum_row.append(_smark("rtlr", _ltx_int(totals["rtlr_v"] or None)))
+        sum_row += [_smark("v_base", _ltx_int(totals["v_base"])),
                    _smark("p1v", _ltx_int(totals["p1v"]))]
         if has_phase2:
-            sum_row += [_smark("p2v", _ltx_int(totals["p2v"])), _ltx_pct(sum_dv12_pct)]
-        sum_row += [_ltx_pct(sum_v_rtlr_pct),
+            sum_row += [_smark("p2v", _ltx_int(totals["p2v"])), ""]
+        sum_row += ["",
                     _smark("s_base", _ltx_int(totals["s_base"])),
                     _smark("p1s", _ltx_int(totals["p1s"]))]
         if has_phase2:
-            sum_row += [_smark("p2s", _ltx_int(totals["p2s"])), _ltx_pct(sum_ds12_pct)]
-        sum_row += [_ltx_pct(sum_s_rtlr_pct), _ltx_pct(sum_svref_pct)]
+            sum_row += [_smark("p2s", _ltx_int(totals["p2s"])), ""]
+        sum_row += ["", ""]
         out.append(" & ".join(sum_row) + r" \\")
+
+        # ΔΣ row: the Δ columns recomputed on the column totals (one concept
+        # per footer row; the Σ row above carries only the absolute totals).
+        dsum_row = [r"\textbf{$\Delta\Sigma$}"] + [""] * (1 if vs_base else 2) + [
+                    _ltx_pct(_delta(totals_m["p1v"], totals["v_base"])) + r"$^{\dagger}$"]
+        if has_phase2:
+            dsum_row += [_ltx_pct(_delta(totals_m["p2v"], totals["v_base"])) + r"$^{\dagger}$",
+                         _ltx_pct(sum_dv12_pct)]
+        dsum_row += [_ltx_pct(sum_v_rtlr_pct), "",
+                     _ltx_pct(_delta(totals_m["p1s"], totals["v_base"])) + r"$^{\dagger}$"]
+        if has_phase2:
+            dsum_row += [_ltx_pct(_delta(totals_m["p2s"], totals["v_base"])) + r"$^{\dagger}$",
+                         _ltx_pct(sum_ds12_pct)]
+        dsum_row += [_ltx_pct(sum_s_rtlr_pct), _ltx_pct(sum_svref_pct)]
+        out.append(" & ".join(dsum_row) + r" \\")
 
         # mean Δ row: only the percentage columns carry a value; numeric columns
         # blank. Δ% columns are never highlighted (same as the data rows), so
         # nothing in this row is bold. Layout matches the data row exactly:
-        #   Case, Module, RTLR, V/Base, V/P1, [V/P2, V/Δ12,] V/ΔR, S/Base, S/P1, [S/P2, S/Δ12,] S/ΔR, Δ_S/V
-        mean_row = [r"\textbf{mean $\Delta$}", "", "", "", ""]
+        #   Case, RTLR, V/Base, V/P1, [V/P2, V/Δ12,] V/ΔR, S/Base, S/P1, [S/P2, S/Δ12,] S/ΔR, Δ_S/V
+        mean_row = [r"\textbf{$\mu\Delta$}"] + [""] * (1 if vs_base else 2) + [
+                    _ltx_pct(_mean(pct_lists["p1v_b"])) + r"$^{\dagger}$"]
         if has_phase2:
-            mean_row += ["", _ltx_pct(_mean(pct_lists["dv12"]))]
+            mean_row += [_ltx_pct(_mean(pct_lists["p2v_b"])) + r"$^{\dagger}$",
+                         _ltx_pct(_mean(pct_lists["dv12"]))]
         mean_row += [_ltx_pct(_mean(pct_lists["v_rtlr"])),
-                     "", ""]
+                     "", _ltx_pct(_mean(pct_lists["p1s_b"])) + r"$^{\dagger}$"]
         if has_phase2:
-            mean_row += ["", _ltx_pct(_mean(pct_lists["ds12"]))]
+            mean_row += [_ltx_pct(_mean(pct_lists["p2s_b"])) + r"$^{\dagger}$",
+                         _ltx_pct(_mean(pct_lists["ds12"]))]
         mean_row += [_ltx_pct(_mean(pct_lists["s_rtlr"])),
                      _ltx_pct(_mean(pct_lists["svref"]))]
         out.append(" & ".join(mean_row) + r" \\")
@@ -667,6 +778,11 @@ def _render_best_table_latex(summary: Dict[str, Any], metric: str) -> str:
     out.append(r"\bottomrule")
     out.append(r"\end{tabular}%")
     out.append(r"}")
+    if has_any:
+        # dagger note outside the \resizebox so it renders at normal size
+        out.append(r"\par\smallskip\raggedright\footnotesize"
+                   r" $^{\dagger}$\,$\Delta$ relative to the Verilog Base for both "
+                   r"languages (numbers compare directly between languages).")
     out.append(r"\end{table*}")
     return "\n".join(out)
 
@@ -678,6 +794,19 @@ _LATEX_HEADER_COMMENT = (
     "%   \\usepackage{graphicx}     % \\resizebox\n"
     "%   \\usepackage{amsmath,amssymb}  % \\Delta, \\to\n"
 )
+
+
+def render_case_names(summary: Dict[str, Any]) -> str:
+    """LaTeX one-liner mapping case numbers to RTLRewriter module names (the
+    Module column dropped from the paper tables), for \\input into the paper."""
+    results = summary.get("results", {})
+    items = [f"{_case_sort_key(c)}:~{_ltx_mod(_case_label(results[c]))}"
+             for c in sorted(results, key=_case_sort_key)]
+    return ("% Generated by table_rtl_rewriter_multirun.py -- edit the script, "
+            "not this file.\n"
+            "\\noindent\\textbf{Case index.} Case numbers in "
+            "Tables~\\ref{tab:best-cells} and~\\ref{tab:best-transistors} denote "
+            "the RTLRewriter modules " + ", ".join(items) + ".\n")
 
 
 def render_latex_table(summary: Dict[str, Any],
@@ -742,7 +871,7 @@ def render_table(summary: Dict[str, Any]) -> str:
     # Run-root pointers (per phase, not per individual run — there are many)
     out.append("## Run roots")
     out.append("")
-    out.append("| Case | Phase | Verilog runs_root | SpireHDL runs_root |")
+    out.append("| Case | Phase | Verilog runs_root | Spire runs_root |")
     out.append("|:---|:---|:---|:---|")
     for case_id in sorted(results, key=_case_sort_key):
         per_lang = results[case_id]
@@ -790,6 +919,11 @@ def main():
     transistors_path = latex_path.with_name(latex_path.stem + "_transistors.tex")
     transistors_path.write_text(render_latex_table(summary, metric="transistors"))
     print(f"Wrote LaTeX (transistors): {transistors_path}", file=sys.stderr)
+
+    # Case-number -> module-name list (the Module column lives only here).
+    names_path = latex_path.with_name("case_names.tex")
+    names_path.write_text(render_case_names(summary))
+    print(f"Wrote LaTeX (case names): {names_path}", file=sys.stderr)
 
 
 if __name__ == "__main__":

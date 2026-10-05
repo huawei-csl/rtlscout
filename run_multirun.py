@@ -15,11 +15,10 @@ Usage:
 
 import argparse
 from pathlib import Path
-from datetime import datetime
 
+from core.agent_backend import BackendConfig
 from core.cost import COST_METRICS
 from core.multirun import run_multirun
-from core.runner import DEFAULT_BENCHMARKS_ROOT
 
 
 def main():
@@ -55,7 +54,7 @@ def main():
     parser.add_argument("--language", default="verilog",
                         choices=["verilog", "spirehdl", "amaranth"],
                         help="Source language (default: verilog)")
-    parser.add_argument("--benchmarks-root", default=str(DEFAULT_BENCHMARKS_ROOT),
+    parser.add_argument("--benchmarks-root", nargs="+", default=None,
                         help="Benchmarks directory")
     parser.add_argument("--runs-root", default=None,
                         help="Output directory (default: runs/multirun_<timestamp>)")
@@ -65,20 +64,48 @@ def main():
                              "(from extract_pareto.py), or best_designs.json "
                              "(from extract_best_designs.py)")
     parser.add_argument("--flowy-optimize", action="store_true",
-                        help="Enable @flowy_optimized decorator guidance in system prompt (SpireHDL only)")
+                        help="Enable @flowy_optimized decorator guidance in system prompt (Spire only)")
     parser.add_argument("--abc-optimize", action="store_true",
-                        help="Enable @abc_optimized decorator guidance in system prompt (SpireHDL only)")
+                        help="Enable @abc_optimized decorator guidance in system prompt (Spire only)")
     parser.add_argument("--arith-autoconfig", action="store_true",
-                        help="Enable replace_arithmetic_ops() guidance in system prompt (SpireHDL only)")
+                        help="Enable replace_arithmetic_ops() guidance in system prompt (Spire only)")
     parser.add_argument("--dont-touch-main-arith", action="store_true",
                         help="Tell agent to not modify core multiplier/adder configs (for later-stage arithmetic sweeps)")
     parser.add_argument("--fsm-optimize", action="store_true",
-                        help="Enable FSM / state-encoding optimization guidance (optimized_fsm / optimized_encoding) in the system prompt (SpireHDL only)")
+                        help="Enable FSM / state-encoding optimization guidance (optimized_fsm / optimized_encoding) in the system prompt (Spire only)")
     parser.add_argument("--skip-cec", action="store_true",
                         help="Skip the combinational equivalence check (yosys-abc cec). "
                              "CEC runs by default against the benchmark's golden_reference "
                              "(if any) and gates pass/fail on it")
+    parser.add_argument("--agent-backend", default="react", choices=["react", "opencode"],
+                        help="Agent backend: 'react' (default, in-process loop) or 'opencode' "
+                             "(external shell agent; authoritative re-eval always applied)")
+    parser.add_argument("--mode", default="single-container",
+                        choices=["single-container", "orchestrated"],
+                        help="Deployment mode: 'single-container' (default, run here) or "
+                             "'orchestrated' (fresh --rm container per agent run + per judge)")
+    parser.add_argument("--reeval", action="store_true",
+                        help="Force the authoritative post-run re-score on the react path too "
+                             "(always on for opencode) — for apples-to-apples A/B parity")
+    parser.add_argument("--wall-clock-min", type=float, default=10.0,
+                        help="Hard per-run wall-clock budget in MINUTES for the opencode backend "
+                             "(default 10; 0 = no limit). The react backend ignores this and uses "
+                             "--max-steps instead.")
+    parser.add_argument("--design-db-skills", action="store_true",
+                        help="Include the design-DB skills layer in the opencode runs: skill pack, rtl-subcircuit/rtl-dv-prep subagents, AGENTS.md section, and the DB handover. The DB itself is spire's (auto-creates on use); this flag adds the guidance.")
+    parser.add_argument("--design-db-path", default=None,
+                        help="Explicit design-DB root shared by all runs (default: a campaign DB at <runs-root>/design_db; $SPIREHDL_DB_PATH overrides the campaign default). Implies nothing without --design-db-skills.")
     args = parser.parse_args()
+
+    if args.mode == "orchestrated" and args.agent_backend != "opencode":
+        parser.error("--mode orchestrated applies to --agent-backend opencode only; the react "
+                     "agent runs in-process. Use --mode single-container, or --agent-backend opencode.")
+
+    backend_cfg = BackendConfig(
+        name=args.agent_backend, deploy_mode=args.mode, reeval=args.reeval,
+        wall_clock_s=int(args.wall_clock_min * 60), design_db_skills=args.design_db_skills,
+        design_db_path=Path(args.design_db_path) if args.design_db_path else None,
+    )
 
     runs_root = None
     if args.runs_root:
@@ -99,7 +126,7 @@ def main():
         target_delay=args.target_delay,
         technology=args.technology,
         language=args.language,
-        benchmarks_root=Path(args.benchmarks_root),
+        benchmarks_root=args.benchmarks_root,
         runs_root=runs_root,
         seed_from=args.seed_from,
         flowy_optimize=args.flowy_optimize,
@@ -107,7 +134,8 @@ def main():
         arith_autoconfig=args.arith_autoconfig,
         dont_touch_main_arith=args.dont_touch_main_arith,
         fsm_optimize=args.fsm_optimize,
-        run_cec=not args.skip_cec,
+        skip_cec=args.skip_cec,
+        backend_cfg=backend_cfg,
     )
 
 

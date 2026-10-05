@@ -1,0 +1,395 @@
+"""Proof-gated direct slot flow: the agent proposes in a disposable DB; the host promotes.
+
+A stand-in `opencode` executable plays the agent: it does exactly what the skills instruct
+(verify --workspace → write D<hash>_Proof.lean → provisional insert). Requires `lake` on PATH.
+"""
+from __future__ import annotations
+import importlib.util
+import json
+import os
+import re
+import shutil
+import stat
+import sys
+from pathlib import Path
+
+import pytest
+
+SPIRE = Path(__file__).resolve().parents[1] / "deps" / "spire-hdl"
+HELPERS = SPIRE / "testing" / "design_db"
+requires_lean = pytest.mark.skipif(
+    not (HELPERS / "lean_matmul_helper.py").exists() or shutil.which("lake") is None,
+    reason="spire Lean helpers or lake not found")
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, HELPERS / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec); sys.path.insert(0, str(HELPERS)); spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.fixture
+def lean_slot(tmp_path):
+    """A Lean-gated matmul slot with the Mmac layer, in a fresh DB."""
+    from spire.design_db import add_spec, freeze_lean_verification, register_slot, seed_original
+    from spire.design_db.lean.bridge import collect_signed_arith_shapes
+    cand, helper = _load("mmac_candidates"), _load("lean_matmul_helper")
+    db = tmp_path / "db"
+    key = register_slot(cand.CANDIDATES["BalancedMmac"](), db=db, name="mmac")
+    freeze_lean_verification(key, db=db); seed_original(key, db=db)
+    shapes = collect_signed_arith_shapes(cand.CANDIDATES["BalancedMmac"]().to_netlist("g"))
+    add_spec(key, "Mmac", cand.CONTRACT.spec_lean("Mmac"), helper.layer_proof_lean("Mmac", shapes), author="human", db=db)
+    return dict(db=db, key=key)
+
+
+def _fake_opencode(tmp_path) -> Path:
+    """Stand-in agent: left-deep candidate, proof through the Mmac layer, insert."""
+    bin_dir = tmp_path / "bin"; bin_dir.mkdir()
+    script = bin_dir / "opencode"
+    script.write_text(f'''#!{sys.executable}
+import json, re, subprocess, sys, os
+from pathlib import Path
+sys.path.insert(0, {str(HELPERS)!r})
+from lean_matmul_helper import candidate_proof_lean
+from spire.design_db.lean.bridge import collect_signed_arith_shapes, design_modules
+from mmac_candidates import CANDIDATES
+assert sys.argv[1] == "run" and "--agent" in sys.argv, sys.argv
+db = os.environ["SPIREHDL_DB_PATH"]; slot = re.search(r"spec_key: `([0-9a-f]+)`", Path("AGENTS.md").read_text()).group(1)
+Path("work").mkdir(exist_ok=True)
+Path("work/design.py").write_text("import sys; sys.path.insert(0, {str(HELPERS)!r})\\nfrom mmac_candidates import CANDIDATES\\ndef build():\\n    return CANDIDATES['LeftDeepMmac']()\\n")
+spire = [{sys.executable!r}, "-m", "spire.design_db.cli", "db"] if False else ["spire", "db"]
+out = subprocess.run(spire + ["verify", "work/design.py", "--slot", slot, "--workspace", "work/ws", "--db", db], capture_output=True, text=True)
+h = re.search(r"D([0-9a-f]{{10}})_Proof", out.stdout + out.stderr).group(1); circ, proof = design_modules(h)
+Path(f"work/ws/{{proof}}.lean").write_text(candidate_proof_lean(collect_signed_arith_shapes(CANDIDATES["LeftDeepMmac"]().to_netlist("l")), circuit_module=circ, proof_module=proof))
+ins = subprocess.run(spire + ["insert", "work/design.py", "--slot", slot, "--proof", f"work/ws/{{proof}}.lean", "--source", "agent:rtl-slot", "--db", db], capture_output=True, text=True)
+print(json.dumps({{"type": "text", "text": "fake agent: verify → proof → insert", "insert_rc": ins.returncode, "insert": ins.stdout[:400]}}))
+sys.exit(0)
+''')
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
+@requires_lean
+def test_provisioning_is_slot_first(lean_slot, tmp_path):
+    from core.design_db_slot_run import _slot_info, render_slot_agents_md
+    from spire.design_db import DesignDB
+    d = DesignDB.open(lean_slot["db"]); info = _slot_info(d, lean_slot["key"])
+    md = render_slot_agents_md(info, lean_slot["key"], source="agent:rtl-slot", db_root=Path(d.root))
+    assert "evaluate_design" not in md and "spire db verify" in md and "spire db insert" in md
+    assert "Lean-gated" in md and "design-db-lean-proof" in md and "`Mmac`" in md
+    assert "| `a_0_0` | input | 8 | signed |" in md
+    assert "Compute budget" not in md                      # nothing enforced, nothing claimed
+    md2 = render_slot_agents_md(info, lean_slot["key"], source="agent:rtl-slot", db_root=Path(d.root),
+                                resources={"cpus": 8, "memory": "16g", "wall_clock_min": 60})
+    assert "8 CPU cores and 16g of RAM" in md2 and "60\nminutes" in md2 and "`nproc` still reports" in md2
+
+
+@requires_lean
+def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
+    from core.design_db_slot_run import run_slot_agent
+    from spire.design_db import DesignDB
+    fake = _fake_opencode(tmp_path)
+    venv_bin = Path(sys.executable).parent
+    os.environ["PATH"] = f"{venv_bin}{os.pathsep}{os.environ['PATH']}"        # the stand-in calls `spire db …`
+    rep = run_slot_agent(lean_slot["key"], model="openrouter:fake/model", db=lean_slot["db"], wall_clock_min=5,
+                         work_root=tmp_path / "run", opencode_bin=str(fake))
+    ws = tmp_path / "run" / "workspace"
+    assert (ws / "AGENTS.md").exists() and not (ws / "evaluate_design").exists() and (ws / "remaining_time").exists()
+    assert (ws / ".opencode" / "skills" / "design-db-lean-proof" / "SKILL.md").exists()
+    assert json.loads((ws / "opencode.json").read_text())["agent"]["rtl"]["mode"] == "primary"
+    assert rep.returncode == 0 and rep.admitted and all(a.startswith("agent:rtl-slot:") for a in rep.admitted)
+    assert rep.audit and all(v["verdict"] == "PASS" for v in rep.audit.values()) and rep.ok
+    assert (tmp_path / "run" / "candidate_db").is_dir()
+    assert set(rep.admitted) <= set(DesignDB.open(lean_slot["db"]).derive_index(lean_slot["key"]))
+    assert (tmp_path / "run" / "slot_run_report.json").exists()
+
+
+def test_promotion_rejects_candidate_without_source(tmp_path):
+    """Even hand-written shadow-DB entries cannot place anything in the real DB."""
+    from core.design_db_slot_run import _copy_slot_db, submit_new_candidates
+    from spire.design_db import DesignDB
+    key = "a" * 64
+    real = DesignDB(tmp_path / "real")
+    (real.slot_dir(key) / "designs").mkdir(parents=True)
+    real.write_json(real.slot_dir(key) / "spec.json", {"ports": []})
+    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    shadow = _copy_slot_db(real, key, tmp_path / "run")
+    rogue = shadow.slot_dir(key) / "designs" / "agent:rogue:0000000000"
+    rogue.mkdir()
+    (rogue / "design.v").write_text("module forged; endmodule\n")
+
+    admitted, audit = submit_new_candidates(key, source_db=shadow, target_db=real,
+                                            provenance="agent:rtl-slot")
+    assert not admitted and not real.derive_index(key)
+    assert audit[rogue.name]["verdict"] == "FAIL"
+
+
+def test_promotion_uses_design_source_not_shadow_artifacts(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import core.design_db_slot_run as slot_run
+    from spire.design_db import DesignDB
+    key = "b" * 64
+    shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
+    entry = shadow.slot_dir(key) / "designs" / "agent:any:1234567890"
+    entry.mkdir(parents=True)
+    (entry / "design.py").write_text("def build(): pass\n")
+    (entry / "design.v").write_text("untrusted derived artifact\n")
+    called = {}
+
+    def fake_insert(spec_key, design, **kwargs):
+        called.update(spec_key=spec_key, design=design, kwargs=kwargs)
+        return SimpleNamespace(design_id="agent:rtl-slot:trusted", deduped=False)
+
+    monkeypatch.setattr(slot_run, "insert_design", fake_insert)
+    result = slot_run.submit_candidate(
+        key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+    assert Path(called["design"]).name == "design.py"
+    assert called["kwargs"]["db"] == real.root
+    assert called["kwargs"]["source"] == "agent:rtl-slot"
+    assert result.design_id == "agent:rtl-slot:trusted"
+
+
+def _shadow_entry_with_helper(tmp_path, helper_rel, helper_body="def half(x):\n    return x // 2\n"):
+    from spire.design_db import DesignDB
+    key = "d" * 64
+    shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
+    entry = shadow.slot_dir(key) / "designs" / "agent:any:0011223344"
+    (entry / "source" / Path(helper_rel).parent).mkdir(parents=True)
+    (entry / "design.py").write_text(f"import {Path(helper_rel).stem}\ndef build(): pass\n")
+    (entry / "source" / helper_rel).write_text(helper_body)
+    import json as _json
+    (entry / "provenance.json").write_text(_json.dumps(
+        {"python_source": {"entry": "design.py", "local_modules": [helper_rel]}}))
+    return key, shadow, real, entry
+
+
+def test_promotion_stages_local_module_closure(tmp_path, monkeypatch):
+    """A design whose insert vendored helper modules is re-gated WITH those modules beside it
+    (the loader resolves sibling imports from the design's directory) — regression for six
+    `ModuleNotFoundError: csa` promotion failures whose closures sat unused in `source/`."""
+    from types import SimpleNamespace
+    import core.design_db_slot_run as slot_run
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
+    staged = {}
+
+    def fake_insert(spec_key, design, **kwargs):
+        design = Path(design)
+        staged.update(design=design, sibling=(design.parent / "csa.py").read_text())
+        return SimpleNamespace(design_id="agent:rtl-slot:ok", deduped=False)
+
+    monkeypatch.setattr(slot_run, "insert_design", fake_insert)
+    slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+    assert staged["design"].name == "design.py" and "half" in staged["sibling"]
+    assert not staged["design"].is_relative_to(shadow.root)      # staged copy, not the untrusted entry
+
+
+def test_promotion_via_judge_container_uses_spire_cli(tmp_path):
+    """With a containerized judge, the gate runs as `spire db insert` inside the container —
+    provenance forced, staging under the mounted stage root, verdicts parsed from the CLI contract
+    (rc 0 + JSON | rc 2 + REJECTED on stderr)."""
+    import core.design_db_slot_run as slot_run
+    from core.sandbox import CommandResult
+    from spire.design_db.verify import VerificationError
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
+    calls = []
+
+    class FakeJudge:
+        runs_in_process = False
+
+        def __init__(self, result):
+            self.result = result
+
+        def run_command(self, argv, spec):
+            staged = Path(argv[3])
+            calls.append((argv, spec, (staged.parent / "csa.py").is_file()))
+            return self.result
+
+    stage_root = tmp_path / "stage"
+    stage_root.mkdir()
+    ok = CommandResult(0, '{"design_id": "agent:rtl-slot:abc", "deduped": false, "metrics": {}}')
+    res = slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real,
+                                    provenance="agent:rtl-slot",
+                                    judge=slot_run.JudgeContext(FakeJudge(ok), stage_root=stage_root))
+    argv, spec, sibling_staged = calls[0]
+    assert res.design_id == "agent:rtl-slot:abc" and not res.deduped
+    assert argv[:3] == ["spire", "db", "insert"] and "--source" in argv
+    assert argv[argv.index("--source") + 1] == "agent:rtl-slot"
+    assert Path(argv[3]).is_relative_to(stage_root) and sibling_staged   # helper beside design.py at gate time
+    assert Path(real.root).resolve() in [Path(p) for p in spec.mounts_rw] and spec.network == "none"
+
+    rejected = CommandResult(2, "", "REJECTED (VerificationFailed): candidate is NOT equivalent")
+    import pytest as _pytest
+    with _pytest.raises(VerificationError, match="REJECTED"):
+        slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real,
+                                  provenance="agent:rtl-slot",
+                                  judge=slot_run.JudgeContext(FakeJudge(rejected), stage_root=stage_root))
+
+
+def test_promotion_submits_verilog_source_when_entry_is_verilog(tmp_path, monkeypatch):
+    """The gate accepts pure-Verilog submissions; for those, design.v IS the source (there is no
+    python_source in provenance) and promotion must re-gate it rather than demand a design.py."""
+    from types import SimpleNamespace
+    import core.design_db_slot_run as slot_run
+    from spire.design_db import DesignDB
+    key = "e" * 64
+    shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
+    entry = shadow.slot_dir(key) / "designs" / "agent:any:5566778899"
+    entry.mkdir(parents=True)
+    (entry / "design.v").write_text("module m(input a, output y); assign y = a; endmodule\n")
+    (entry / "provenance.json").write_text('{"source": "agent:rtl-slot"}')
+    called = {}
+    monkeypatch.setattr(slot_run, "insert_design", lambda spec_key, design, **kw:
+                        called.update(design=design) or SimpleNamespace(design_id="x", deduped=False))
+    slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+    assert Path(called["design"]).name == "design.v"
+
+
+def test_promotion_rejects_shadowing_helper(tmp_path, monkeypatch):
+    """A closure module named like an installed/stdlib module could hijack the gate's imports."""
+    import core.design_db_slot_run as slot_run
+    from spire.design_db import DesignDBError
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "json.py", "raise SystemExit\n")
+    monkeypatch.setattr(slot_run, "insert_design", lambda *a, **k: (_ for _ in ()).throw(AssertionError("gate reached")))
+    import pytest as _pytest
+    with _pytest.raises(DesignDBError, match="shadows"):
+        slot_run.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+
+
+@pytest.mark.parametrize("created", [(1, 2), (1, 1)])
+def test_submission_orders_by_creation_and_retries_ties(monkeypatch, created):
+    from types import SimpleNamespace
+    import core.design_db_slot_run as slot_run
+
+    dependent, base = "agent:a-dependent", "agent:z-base"
+
+    class FakeDB:
+        def __init__(self, index):
+            self.index = index
+
+        def derive_index(self, _spec_key):
+            return self.index
+
+    source = FakeDB({base: {"created": created[0]}, dependent: {"created": created[1]}})
+    target = FakeDB({})
+    available, attempts = set(), []
+
+    def fake_submit(_spec_key, candidate_id, **_kwargs):
+        attempts.append(candidate_id)
+        if candidate_id == dependent and base not in available:
+            raise slot_run.DesignDBError("missing base module")
+        available.add(candidate_id)
+        return SimpleNamespace(design_id=candidate_id, deduped=False)
+
+    monkeypatch.setattr(slot_run, "submit_candidate", fake_submit)
+    admitted, audit = slot_run.submit_new_candidates(
+        "slot", source_db=source, target_db=target, provenance="agent:test")
+
+    expected = [base, dependent] if created[0] < created[1] else [dependent, base, dependent]
+    assert attempts == expected
+    assert admitted == [base, dependent]
+    assert all(result["verdict"] == "PASS" for result in audit.values())
+
+
+def test_direct_orchestrated_mode_exposes_only_candidate_db(tmp_path, monkeypatch):
+    import core.sandbox as sandbox_module
+    from core.design_db_slot_run import run_slot_agent
+    from core.sandbox import CommandResult
+    from spire.design_db import DesignDB
+    key = "c" * 64
+    real = DesignDB(tmp_path / "real")
+    (real.slot_dir(key) / "designs").mkdir(parents=True)
+    real.write_json(real.slot_dir(key) / "spec.json", {"class": "combinational", "ports": []})
+    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    real.write_json(real.manifest_path, {"schema": 1, "slots": {"demo": {"spec_key": key}}})
+    captured = {}
+
+    class RecordingSandbox:
+        runs_in_process = False
+
+        def run_command(self, argv, spec):
+            captured.update(argv=argv, spec=spec)
+            return CommandResult(0)
+
+    def fake_factory(mode, **kwargs):
+        captured.update(mode=mode, factory=kwargs)
+        return RecordingSandbox()
+
+    monkeypatch.setattr(sandbox_module, "make_agent_sandbox", fake_factory)
+    monkeypatch.setattr(sandbox_module, "make_judge_sandbox",
+                        lambda mode, **kw: captured.update(judge_kwargs=kw) or RecordingSandbox())
+    run_slot_agent(key, model="openrouter:fake/model", db=real.root,
+                   work_root=tmp_path / "run", mode="orchestrated", agent_cpus=8, agent_memory="16g")
+    candidate_root = Path(captured["spec"].env["SPIREHDL_DB_PATH"])
+    assert captured["mode"] == "orchestrated" and candidate_root.name == "candidate_db"
+    assert candidate_root != real.root and not captured["spec"].mounts_rw
+    # self-provisioning containers: bootstrap entrypoint + repo location for the startup install
+    assert str(captured["factory"]["bootstrap"]).endswith(".devcontainer/entrypoint_agent.sh")
+    assert str(captured["judge_kwargs"]["bootstrap"]).endswith(".devcontainer/entrypoint_agent.sh")
+    # the judge re-runs the gate the agent passed, so it gets the agent's envelope
+    assert (captured["factory"]["cpus"], captured["factory"]["memory"]) == (8, "16g")
+    assert (captured["judge_kwargs"]["cpus"], captured["judge_kwargs"]["memory"]) == (8, "16g")
+    assert Path(captured["spec"].env["RTLSCOUT_REPO"]).is_dir()
+    assert (tmp_path / "run" / "_promote").is_dir()
+
+
+def test_fill_slot_flow_validation(capsys):
+    """Flag combinations are validated before any DB is touched."""
+    from rtlscout_cli import main
+    assert main(["fill-slot", "--slot", "x", "--model", "a:b", "--agent-backend", "react", "--flow", "direct"]) == 1
+    assert "needs --agent-backend opencode" in capsys.readouterr().err
+    assert main(["fill-slot", "--slot", "x", "--model", "a:b", "--agent-backend", "opencode", "--flow", "eval"]) == 1
+    assert "not implemented yet" in capsys.readouterr().err
+
+
+@requires_lean
+def test_fill_slot_direct_maps_to_fill_report(lean_slot, tmp_path):
+    """Direct flow returns the unified FillReport with trusted promotion verdicts."""
+    from core.design_db_fill import fill_slot
+    fake = _fake_opencode(tmp_path)
+    os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
+    rep = fill_slot(lean_slot["key"], model="openrouter:fake/model", db=lean_slot["db"], backend="opencode", flow="direct",
+                    wall_clock_min=5, work_root=tmp_path / "run", opencode_bin=str(fake))
+    assert rep.flow == "direct" and rep.backend == "opencode" and rep.ok
+    assert rep.admitted and set(rep.audit) == set(rep.admitted) and rep.runs_root == str(tmp_path / "run")
+
+
+def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch):
+    """An agent that hands back early is continued in the same session until the deadline (here: the round cap);
+    then a summary turn and a session export run outside the budget, and the report carries the accounting."""
+    import core.design_db_slot_run as slot_run
+    import core.sandbox as sandbox_module
+    from core.sandbox import CommandResult
+    from spire.design_db import DesignDB
+    key = "d" * 64
+    real = DesignDB(tmp_path / "real")
+    (real.slot_dir(key) / "designs").mkdir(parents=True)
+    real.write_json(real.slot_dir(key) / "spec.json", {"class": "combinational", "ports": []})
+    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    real.write_json(real.manifest_path, {"schema": 1, "slots": {"demo": {"spec_key": key}}})
+    step = ('{"type":"step_finish","sessionID":"ses_t1","part":{"tokens":{"input":10,"output":5,"reasoning":0,'
+            '"cache":{"write":1,"read":2}},"cost":0.25}}')
+    calls = []
+
+    class FakeSandbox:
+        runs_in_process = True
+
+        def run_command(self, argv, spec):
+            prompt = argv[-1]; calls.append(prompt)
+            if "export" in argv[2]:
+                (spec.workdir / "_export_ses_t1.json").write_text('{"info": {}, "messages": []}')
+                return CommandResult(0)
+            if "summary.md" in prompt:
+                (spec.workdir / "summary.md").write_text("done"); return CommandResult(0, stdout=step)
+            return CommandResult(0, stdout=step)
+
+    monkeypatch.setattr(sandbox_module, "make_agent_sandbox", lambda mode, **kw: FakeSandbox())
+    monkeypatch.setattr(slot_run, "submit_new_candidates", lambda *a, **k: ([], {}))
+    monkeypatch.setattr(slot_run, "NUDGE_MAX_ROUNDS", 2)                       # the wall clock would allow more
+    report = slot_run.run_slot_agent(key, model="openrouter:fake/model", db=real.root, work_root=tmp_path / "run",
+                                     wall_clock_min=1)
+    assert report.nudge_rounds == 2 and report.stop_reason == "completed"
+    assert report.summary_turn and report.session_json_saved
+    assert report.usage["input"] == 40 and report.usage["cost_usd"] == 1.0 and report.usage["steps"] == 4
+    assert [c[:12] for c in calls] == ["Optimize des", "You still ha", "You still ha", "The optimiza", "opencode-exp"]
+    assert (tmp_path / "run" / "opencode_session.json").is_file() and not (tmp_path / "run" / "_ochome").exists()
+    assert (tmp_path / "run" / "opencode_stdout.jsonl").read_text().count("step_finish") == 4

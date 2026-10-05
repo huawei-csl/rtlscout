@@ -141,6 +141,8 @@ def run_cec(
     if "NOT EQUIVALENT" in upper:
         return CECResult(ran=True, equivalent=False, tool_ok=True, log=full_log)
     if "ARE EQUIVALENT" in upper:
+        # On a pass the BLIFs add nothing beyond the captured log; on fail/error the dir is kept as forensics.
+        shutil.rmtree(cec_dir, ignore_errors=True)
         return CECResult(ran=True, equivalent=True, tool_ok=True, log=full_log)
     return CECResult(ran=True, equivalent=None, tool_ok=False,
                      error="could not parse cec verdict from yosys-abc output",
@@ -153,7 +155,7 @@ def resolve_golden_reference(benchmark, dest_dir: Path) -> Optional[Path]:
     - None / missing            -> None (CEC disabled for this benchmark).
     - ``.v`` / ``.sv``          -> returned directly (used in place).
     - ``.py``                   -> copied into *dest_dir*, compiled to a golden
-                                   ``.v`` via the SpireHDL/Amaranth compiler
+                                   ``.v`` via the Spire/Amaranth compiler
                                    selected by ``golden_reference_language``,
                                    and returned as ``dest_dir/golden.v``.
 

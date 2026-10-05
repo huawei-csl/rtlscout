@@ -9,7 +9,7 @@ campaigns and combines their results into one Pareto front via `extract_pareto.p
            exploit (core.multirun's default fresh schedule).
   Phase 2  Synthesis-aware polish — one campaign per cost metric, each *seeded*
            from the matching Phase-1 elite pool and run as pure exploitation
-           (fresh=0). For SpireHDL the agent additionally gets @arithmetic_optimized
+           (fresh=0). For Spire the agent additionally gets @arithmetic_optimized
            (replace_arithmetic_ops) and @abc_optimized.
   Pareto   The Pareto-optimal designs over every campaign, extracted into
            pareto_fronts/<benchmark>/.
@@ -36,12 +36,12 @@ from pathlib import Path
 
 
 def _phase_flags(language: str, phase: int, fsm_optimize: bool) -> dict:
-    """Per-phase SpireHDL agent-prompt flags.
+    """Per-phase Spire agent-prompt flags.
 
     Mirrors experiments/rtl_rewriter_multirun.py's `_phase_flags`, minus
     @flowy_optimized (Mockturtle/flowy is not installed in this repo). Phase 1 is
     decorator-free structural exploration; Phase 2 layers the decorators as polish.
-    All decorator flags are SpireHDL-only — Verilog/Amaranth campaigns ignore them.
+    All decorator flags are Spire-only — Verilog/Amaranth campaigns ignore them.
     """
     flags: dict = {}
     if language == "spirehdl" and phase == 2:
@@ -152,7 +152,7 @@ def main():
                         help="Stop after Phase 1 (skip the synthesis-aware seeded phase)")
     parser.add_argument("--fsm-optimize", action="store_true",
                         help="Enable FSM / state-encoding guidance (optimized_fsm / optimized_encoding) "
-                             "in both phases (SpireHDL only)")
+                             "in both phases (Spire only)")
     parser.add_argument("--dont-touch-main-arith", action="store_true",
                         help="Tell the agent not to modify core multiplier/adder configs "
                              "(MultiplierConfig / AdderConfig)")
@@ -160,7 +160,8 @@ def main():
                         help="Skip the combinational equivalence check (yosys-abc cec). "
                              "CEC runs by default against the benchmark's golden_reference "
                              "(if any) and gates pass/fail on it (all phases)")
-    parser.add_argument("--benchmarks-root", default=None, help="Benchmarks directory")
+    parser.add_argument("--benchmarks-root", nargs="+", default=None,
+                        help="Benchmark root dir(s); default: benchmarks/ plus internal/benchmarks/ when present")
     parser.add_argument("--runs-root", default="runs",
                         help="Base directory for campaign outputs (default: runs/)")
     parser.add_argument("--out", default=None,
@@ -189,10 +190,10 @@ def main():
 
     # Lazy imports — keeps --help / --dry-run usable without the EDA deps installed.
     from core.multirun import run_multirun
-    from core.runner import DEFAULT_BENCHMARKS_ROOT
+    from core.runner import default_benchmarks_roots
     from extract_pareto import extract
 
-    benchmarks_root = Path(args.benchmarks_root) if args.benchmarks_root else DEFAULT_BENCHMARKS_ROOT
+    benchmarks_root = args.benchmarks_root or default_benchmarks_roots()
 
     for c in plan:
         print(f"\n{'='*70}\n=== Phase {c['phase']} — cost metric '{c['metric']}' → {c['runs_root']}\n{'='*70}")
@@ -211,7 +212,7 @@ def main():
             runs_root=c["runs_root"],
             seed_from=c["seed_from"],
             dont_touch_main_arith=args.dont_touch_main_arith,
-            run_cec=not args.skip_cec,
+            skip_cec=args.skip_cec,
             **c["flags"],
         )
         if c["fresh"]:

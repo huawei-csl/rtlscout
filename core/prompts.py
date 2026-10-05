@@ -4,6 +4,10 @@ import re
 from pathlib import Path
 from typing import List
 
+# Hard cap enforced by the agent loop (core/agent.py) and stated in the
+# system prompt; extra calls in a response are not executed.
+MAX_TOOL_CALLS_PER_STEP = 8
+
 from tech_eval.ppa_extract.core.template import target_delay_time_unit
 from core.evaluation import SPIREHDL_VERILOG_OUTPUT, AMARANTH_VERILOG_OUTPUT
 
@@ -11,17 +15,21 @@ from core.evaluation import SPIREHDL_VERILOG_OUTPUT, AMARANTH_VERILOG_OUTPUT
 # Optimization decorators README (read once at import time from spire-hdl)
 # ---------------------------------------------------------------------------
 
-_opt_dec_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "README_optimization_decorators.md"
+# The topic READMEs live under deps/spire-hdl/docs/ in Spire >= 0.2.0.
+_opt_dec_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "docs" / "README_optimization_decorators.md"
 _OPTIMIZATION_DECORATORS_MD = _opt_dec_path.read_text()
 
-_arith_opt_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "README_arithmetic_optimization.md"
+_arith_opt_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "docs" / "README_arithmetic_optimization.md"
 _ARITHMETIC_OPTIMIZATION_MD = _arith_opt_path.read_text()
 
-_fsm_opt_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "README_fsm_optimization.md"
+_fsm_opt_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "docs" / "README_fsm_optimization.md"
 _FSM_OPTIMIZATION_MD = _fsm_opt_path.read_text()
 
-_state_machines_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "README_state_machines.md"
+_state_machines_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "docs" / "README_state_machines.md"
 _STATE_MACHINES_MD = _state_machines_path.read_text()
+
+_hints_path = Path(__file__).parent.parent / "deps" / "spire-hdl" / "docs" / "hints.md"
+_SPIRE_HINTS_MD = _hints_path.read_text()
 
 
 def _extract_md_section(md: str, heading: str) -> str:
@@ -57,71 +65,94 @@ VERILOG_REFERENCES = [
     },
 ]
 
+# spire-hdl is an in-repo submodule; resolve its reference files relative to the repo root
+# (via __file__) so they load regardless of where the repo is mounted — devcontainer
+# (/workspaces/rtl_scout), single-container, or an identity-mounted orchestrated container.
+# (Previously these were hard-coded to /workspaces/rtl_scout, which only resolved under the
+# pinned devcontainer mount and showed "(... not found)" elsewhere.)
+_SPIRE = Path(__file__).resolve().parent.parent / "deps" / "spire-hdl"
+
 SPIREHDL_REFERENCES = [
     {
         "name": "README.md",
         "path": str(Path(__file__).parent / "spirehdl_readme.md"),
-        "description": "SpireHDL project README",
+        "description": "Spire HDL project README",
         "lang": "markdown",
     },
     {
-        "name": "spirehdl.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/src/spirehdl/spirehdl.py",
-        "description": "Core SpireHDL DSL source (signals, types, operators)",
+        "name": "component_example.py",
+        "path": str(_SPIRE / "testing/examples/component_example.py"),
+        "description": "Example: defining Components with IORecord IO, hierarchy, and simulation",
         "lang": "python",
     },
     {
-        "name": "spirehdl_module.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/src/spirehdl/spirehdl_module.py",
-        "description": "SpireHDL Module class (ports, wires, Verilog emission)",
+        "name": "expr.py",
+        "path": str(_SPIRE / "src/spire/expr.py"),
+        "description": "Core Spire DSL source (signals, types, operators, Const/mux/cat)",
+        "lang": "python",
+    },
+    {
+        "name": "component.py",
+        "path": str(_SPIRE / "src/spire/component.py"),
+        "description": "Spire Component class (IO, Verilog emission)",
         "lang": "python",
     },
     {
         "name": "prefix_adder_clean.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/src/spirehdl/arithmetic/prefix_adders/prefix_adder_clean.py",
+        "path": str(_SPIRE / "src/spire/arithmetic/prefix_adders/prefix_adder_clean.py"),
         "description": "Prefix adder builder and classic topologies (Kogge-Stone, Slansky, etc.)",
         "lang": "python",
     },
     {
         "name": "sign_magnitude.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/src/spirehdl/arithmetic/encoding/sign_magnitude.py",
+        "path": str(_SPIRE / "src/spire/arithmetic/encoding/sign_magnitude.py"),
         "description": "Two's complement / sign-magnitude encoder and decoder components",
         "lang": "python",
     },
     {
         "name": "direct_expression_basics.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/testing/examples/direct_expression_basics.py",
+        "path": str(_SPIRE / "testing/examples/direct_expression_basics.py"),
         "description": "Example: direct arithmetic expressions, constants, mux usage",
         "lang": "python",
     },
-    # {
-    #     "name": "rv32i.py",
-    #     "path": "/workspaces/rtl_scout/deps/spire-hdl/testing/riscv/rv32i.py",
-    #     "description": "Example: minimal RISC-V RV32I",
-    #     "lang": "python",
-    # },
     {
-        "name": "sprout_sequential_mac.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/testing/basic_examples/sprout_sequential_mac.py",
+        "name": "README_control_structures.md",
+        "path": str(_SPIRE / "docs/README_control_structures.md"),
+        "description": ("Control structures (if_/elif_/else_, switch_/case_) and selection "
+                        "emission modes (selection_topology('tournament'/'onehot'/'bittree'), "
+                        "region/decorator forms) — log-depth alternatives to nested mux cascades"),
+        "lang": "markdown",
+    },
+    {
+        "name": "README_reductions.md",
+        "path": str(_SPIRE / "docs/README_reductions.md"),
+        "description": ("Balanced log-depth reduction trees (spire.reduce: max_/min_/argmax_/"
+                        "sum_/reduce_tree/prefix_scan) — use instead of loop-built running max/min chains, "
+                        "which are O(N) deep and cannot be rebalanced by synthesis"),
+        "lang": "markdown",
+    },
+    {
+        "name": "sequential_mac.py",
+        "path": str(_SPIRE / "testing/basic_examples/sequential_mac.py"),
         "description": "Example: sequential multiply-accumulate (MAC) with clock and reset",
         "lang": "python",
     },
     # Optional matmul-accumulate core examples (included only when files exist)
     {
         "name": "matmul_accumulate_core.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/src/spirehdl/cores/matmul_accumulate/matmul_accumulate_core.py",
+        "path": str(_SPIRE / "src/spire/cores/matmul_accumulate/matmul_accumulate_core.py"),
         "description": "Core: matrix multiply-accumulate implementation",
         "lang": "python"
     },
     {
         "name": "matmul_accumulate_core_fused.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/src/spirehdl/cores/matmul_accumulate/matmul_accumulate_core_fused.py",
+        "path": str(_SPIRE / "src/spire/cores/matmul_accumulate/matmul_accumulate_core_fused.py"),
         "description": "Core: fused matrix multiply-accumulate implementation",
         "lang": "python"
     },
     {
         "name": "test_matmul_accumulate_core_fused.py",
-        "path": "/workspaces/rtl_scout/deps/spire-hdl/testing/matmul_accumulate_core/test_matmul_accumulate_core_fused.py",
+        "path": str(_SPIRE / "testing/matmul_accumulate_core/test_matmul_accumulate_core_fused.py"),
         "description": "Example: test/usage of the fused matmul-accumulate core",
         "lang": "python"
     },
@@ -151,16 +182,67 @@ def _load_references(registry: List[dict]) -> List[dict]:
     return loaded
 
 
-def _build_references_block(registry: List[dict]) -> str:
+# Feature token -> the flag that must be on for the prompt to advertise it. With the
+# flag off the capability is not offered, so naming it only makes the agent guess an
+# import it was never given.
+_GATED_TOKENS = {
+    "abc_optimized": "abc_optimize", "ABC_RECIPES": "abc_optimize",
+    "flowy_optimized": "flowy_optimize",
+    "arithmetic_optimized": "arith_autoconfig",
+    "replace_arithmetic_ops": "arith_autoconfig",
+    "optimized_fsm": "fsm_optimize", "optimized_encoding": "fsm_optimize",
+}
+
+
+def _scrub_gated_features(md: str, **flags: bool) -> str:
+    """Drop markdown headings/bullets advertising features whose flag is off."""
+    off = [t for t, f in _GATED_TOKENS.items() if not flags.get(f)]
+    if not off:
+        return md
+    hit = re.compile("|".join(map(re.escape, off))).search
+    out, skip_to_level, skip_bullet, in_fence = [], None, None, False
+    for line in md.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+        if not in_fence:
+            m = re.match(r"(#{1,6}) ", line)
+            if m:
+                skip_bullet = None
+                lvl = len(m.group(1))
+                if skip_to_level is not None and lvl > skip_to_level:
+                    continue
+                skip_to_level = lvl if hit(line) else None
+                if skip_to_level is not None:
+                    continue
+            elif skip_to_level is None:
+                b = re.match(r"(\s*)[-*+] ", line)
+                if b:
+                    skip_bullet = len(b.group(1)) if hit(line) else None
+                elif skip_bullet is not None and stripped and \
+                        len(line) - len(stripped) <= skip_bullet:
+                    skip_bullet = None
+        if skip_to_level is None and skip_bullet is None:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _build_references_block(registry: List[dict], **flags: bool) -> str:
     """Load references and format them as markdown sections."""
     refs = _load_references(registry)
     sections = []
     for ref in refs:
+        if ref["lang"] == "markdown":
+            ref["content"] = _scrub_gated_features(ref["content"], **flags)
         sections.append(
             f"### {ref['description']} ({ref['name']})\n"
             f"```{ref['lang']}\n{ref['content']}\n```"
         )
     return "\n\n".join(sections)
+
+
+# (The OpenCode reference-pointer block + per-HDL AGENTS.md assembly live in
+# core/agents_md.py — the react prompts below inline their references instead.)
 
 
 # ---------------------------------------------------------------------------
@@ -185,7 +267,7 @@ _STRATEGY_STEPS_3_TO_7 = (
     "4. ONLY after achieving 100% correctness, try to optimize the design to reduce the {cost_metric_name}.\n"
     "5. After each optimization, run evaluation to verify correctness is maintained and check the new cost.\n"
     "6. If an optimization breaks correctness, revert and try a different approach.\n"
-    "7. Keep iterating until you run out of steps — use every step to try improvements. Only call done if you are truly stuck with no more ideas."
+    "7. Keep iterating until you run out of steps — use every step to try improvements. The run ends automatically at the step limit; your best passing design is kept."
 )
 
 # Creativity, evaluation reminder, and thinking note shared by both prompts.
@@ -204,7 +286,7 @@ _CREATIVITY_AND_EVAL_BLOCK = (
 # Use str.format(max_steps=...) when embedding.
 _IMPORTANT_COMMON = (
     "- Always call a tool in every response.\n"
-    "- You have a maximum of **{max_steps} steps** (tool calls / LLM turns). Budget them wisely: get a correct design first, then optimise.\n"
+    f"- You have a maximum of **{{max_steps}} steps** (LLM turns). Budget them wisely: get a correct design first, then optimise. You may batch tool calls in one response --- at most {MAX_TOOL_CALLS_PER_STEP}, and only one `run_evaluation`.\n"
     "- The best result is the one with lowest cost among designs that pass 100% of testbench checks.\n"
     "- Use different filenames for different design variants so you can retrieve them later.\n"
     "- If context files (e.g. component source files) are in your workspace, you can modify them directly "
@@ -226,10 +308,26 @@ _TARGET_DELAY_NOTE = (
 # Delay optimization tips shared by both prompts.
 _DELAY_OPTIMIZATION_TIPS = (
     "## Delay Optimization Tips\n"
-    "- Varying `target_delay` during synthesis can help Yosys explore different trade-offs. Try aggressive values (e.g., 200–500 ps) to pressure the synthesizer toward faster logic, and also try higher values (1000–1500 ps) which may allow Yosys to re-map to smaller/faster cells differently.\n"
+    "- `target_delay` trades area against delay (a lower value pressures toward faster logic, a higher value lets Yosys re-map to smaller cells). Do not overly iterate on different target delays; often the RTL structure is the real lever, target_delay is only a minor secondary knob.\n"
     "- After getting a correct design, try different accumulation orderings (sequential vs. tree) and compare results — Yosys synthesis can produce noticeably different delays (~10 ps) from structurally similar descriptions.\n"
     "- For designs dominated by a multiply-accumulate chain, the critical path is the multiplier followed by the adder tree. Reducing the adder depth or splitting into parallel partial sums can help."
 )
+
+# Extra delay tip that names the decorator — must only appear when the abc flag
+# is set, so it is appended via _delay_tips() rather than the shared constant.
+_DELAY_TIP_ABC = (
+    "- The @abc_optimized decorator is ALSO a delay lever, not only an area one: "
+    "wrap a block on the reported critical path (worst_timing_path) and sweep "
+    "3-4 `-S` seeds. Interleave these sweeps with your structural attempts from "
+    "the start — do not save the decorator for last, or the step budget will "
+    "run out before it is tried.\n"
+)
+
+
+def _delay_tips(abc_optimize: bool) -> str:
+    """Shared delay tips, plus the decorator tip when the abc flag is set."""
+    return _DELAY_OPTIMIZATION_TIPS + (_DELAY_TIP_ABC if abc_optimize else "")
+
 
 # Agent-specific strategy tips for @flowy_optimized (appended after the README section).
 # The arithmetic restriction ("What NOT to optimize") is included only when
@@ -268,18 +366,112 @@ _FLOWY_OPTIMIZE_STRATEGY = (
 
 _CORE_ARITH_RESTRICTION = (
     "## Core Arithmetic Restriction\n\n"
-    "IMPORTANT: Do NOT change the internal multiplier or adder configurations "
-    "(MultiplierConfig, AdderConfig). Do NOT put the mantissa multiplier (`*`) or "
-    "exponent adder (`+`) inside optimization decorator blocks. "
+    "IMPORTANT: Keep the main mantissa multiplier (`*`) and exponent adder "
+    "(`+`) as plain operators, exactly as in the starting design. Do NOT wrap "
+    "them in arithmetic-config machinery (MultiplierConfig / AdderConfig / "
+    "build_multiplier — not even behind an optional config parameter) and do "
+    "NOT put them inside optimization decorator blocks. "
     "These core arithmetic operations will be optimized at a later stage using "
     "automated architecture sweeps. Focus your optimization on the surrounding "
-    "floating-point logic only (mux trees, normalization, rounding, etc.).\n"
+    "floating-point logic only (mux trees, normalization, rounding, etc.).\n\n"
+    "The later sweep statically rewrites your design's source. For that to "
+    "work, your design must stay structurally simple:\n"
+    "- ONE self-contained .py file; the Component class defined at module top "
+    "level (never nested inside a function, never split into a library module "
+    "plus a driver script, never assembled by patching modules at runtime);\n"
+    "- the main arithmetic written as literal statements, keeping the marker "
+    "comments: `prod = <a> * <b>  # mantissa multiplier` and "
+    "`exp_sum = <a> + <b>  # exponent adder`.\n"
+)
+
+_CORE_ARITH_DECORATOR_BOUNDARY = (
+    "### Decorators and the core arithmetic\n\n"
+    "Optimization-decorator arguments are hard boundaries: the decorated "
+    "function is rebuilt from fresh input signals, so PASSING the multiplier "
+    "product or exponent sum into a decorated function (e.g. "
+    "`post(prod, exp_sum, flags)`) is allowed — the `*` and `+` remain outside "
+    "the optimized region. What is forbidden is COMPUTING the main mantissa "
+    "multiply or exponent add inside a decorated function's body (directly or "
+    "via a helper it calls) — that would pull the core arithmetic into the "
+    "gate-level optimization and violate the restriction above.\n"
 )
 
 
 def _flowy_agent_tips() -> str:
     """Build flowy agent tips."""
     return _FLOWY_OPTIMIZE_AGENT_TIPS_BASE + _FLOWY_OPTIMIZE_STRATEGY
+
+
+# Figures come from internal measurements across several agent-optimized
+# datapaths with this exact flow. Deliberately design-agnostic: no benchmark,
+# module or helper-function name appears in the agent-facing text, so the block
+# cannot hint at the design under evaluation.
+_ABC_MEASURED_IMPACT = """
+### Measured impact — use it, seed it, persist
+
+Best DECORATED vs best UNDECORATED design within the same run, across many
+campaigns on several unrelated datapaths, judged on each run's own metric:
+
+| metric | measured range   | reading                                        |
+|--------|------------------|------------------------------------------------|
+| area   | -0.8 % .. -9.6 % | won on EVERY design tried                      |
+| ADP    | -5.7 % .. +1.4 % | one large win; best structural fit (see rule 2) |
+| delay  | never won        | but ONLY single unseeded shots were ever tried |
+
+Three rules, in order of measured importance:
+
+1. SEED IT. Every `ABC_RECIPES` entry runs `&deepsyn` at seed 0, so each
+   unseeded application explores ONE fixed trajectory — a coin flip: 22 of 100
+   seeds measured WORSE than not decorating, while best-of-4 roughly doubles
+   the expected gain and best-of-16 reaches ~3.5x. Always sweep 3-4 seeds:
+
+       @abc_optimized(abc_script="strash; &get -n; &deepsyn -T 120 -S 3; &put")
+
+   Each distinct script string is its own cache entry — re-trying a seed is free.
+
+2. ALWAYS FIND A BLOCK — any self-contained group of combinational logic can
+   be pulled into a function and decorated, so every design has candidates.
+   Rank them by three properties: SMALL, INSTANTIATED MANY TIMES, FLOPS ON BOTH
+   SIDES (measured: the same helper had 85/100 seeds worse than no decorator
+   without a register boundary, 2/100 with; N instances = N x the gain).
+   Regions dominated by wide word-level arithmetic pay less often — the
+   decorator lowers them to gates early, which can bake slow carry chains (a
+   no-op round trip cost 11 % delay) — so start elsewhere, but that is a reason
+   to DEPRIORITIZE such regions, never to skip decoration: with seeds even they
+   sometimes win. One good block beats several mediocre ones (measured), and
+   ending a run with zero or only a few decorated evaluations is a planning
+   failure, not a judgment call.
+   Know where the CRITICAL PATH runs — every evaluation reports it
+   (worst_timing_path). Wrapping blocks OFF that path cannot improve delay by
+   construction (it only buys area, safely: slack absorbs the tax). To move
+   DELAY the wrapped region must contain the path — the tax lands on it too, so
+   expect seed 0 to lose and judge only after a 3-4 seed sweep.
+   This split makes the decorator PARTICULARLY WELL SUITED TO ADP: it is the
+   one mechanism that gives different regions different synthesis objectives —
+   an area-minimizing sweep off the path buys area at zero delay cost, a pure
+   area x delay win that uniform whole-design synthesis cannot express, while
+   the main timing-driven synthesis keeps the path itself fast. On an ADP
+   campaign, decorating off-path blocks is the first move, not a fallback.
+
+3. PERSIST. Measurement noise alone is 6-8 % on delay and 1-3 % on area
+   (identical netlists, only wire names permuted). One bad number — especially
+   a few % on delay — is noise, not a verdict: answer it with more seeds and a
+   second scope or recipe, never by abandoning the decorator.
+
+Your seed design has already survived rounds of structural rewriting — more of
+the same tends to diminishing returns, and the decorator is usually the largest
+UNTRIED lever left. REQUIRED before you finish, on every metric (delay and ADP
+included): at least 4 evaluations of decorated variants of your best design —
+3-4 seeds, plus a second scope or recipe if the first disappoints.
+
+Mechanics: the decorator engages only on a function taking and returning Exprs —
+decorating a `Component` subclass silently does nothing. To decorate logic that
+lives inline in `elaborate()`, first pull it out into a module-level function
+(input Exprs in, output Exprs out), decorate that, and call it from
+`elaborate()`. All guidance above is about the technology-mapped numbers you are
+scored on; against AIG proxies (node count, depth) the decorator almost always
+looks like a win regardless of scope.
+"""
 
 
 def _build_optimization_guidance(abc_optimize: bool, flowy_optimize: bool,
@@ -305,6 +497,7 @@ def _build_optimization_guidance(abc_optimize: bool, flowy_optimize: bool,
 
         if abc_optimize:
             parts.append(_extract_md_section(_OPTIMIZATION_DECORATORS_MD, "@abc_optimized"))
+            parts.append(_ABC_MEASURED_IMPACT)
 
         if flowy_optimize:
             parts.append(_extract_md_section(_OPTIMIZATION_DECORATORS_MD, "@flowy_optimized"))
@@ -317,6 +510,9 @@ def _build_optimization_guidance(abc_optimize: bool, flowy_optimize: bool,
     # --- Arithmetic auto-config ---
     if arith_autoconfig:
         parts.append(_ARITHMETIC_OPTIMIZATION_MD)
+        parts.append("(Apply `replace_arithmetic_ops` targeted to dedicated parts of the design, "
+                     "not as a blanket whole-design pass, and do not just import and wrap the "
+                     "starting point — optimize the RTL itself.)")
         # Newer sibling decorator to replace_arithmetic_ops — same idea but
         # scoped per-function and content-cached. Keep it alongside the
         # whole-component pass so the agent knows both exist.
@@ -325,11 +521,15 @@ def _build_optimization_guidance(abc_optimize: bool, flowy_optimize: bool,
             parts.append(arith_dec)
 
     # --- Stacking decorators ---
-    # Only relevant when the agent has a *partner* decorator to stack with —
-    # i.e. `--abc-optimize` or `--flowy-optimize`. With just `--arith-autoconfig`,
-    # `@arithmetic_optimized` stands alone (no outer decorator to wrap it with),
-    # so the stacking section would be noise.
-    if abc_optimize or flowy_optimize:
+    # This subsection is entirely about wrapping the inner @arithmetic_optimized
+    # decorator with an outer one (@abc_optimized / @flowy_optimized) — its code
+    # example and benchmark numbers all reference @arithmetic_optimized. So it is
+    # only meaningful when BOTH sides are documented: an outer decorator
+    # (--abc-optimize / --flowy-optimize) AND the inner one (--arith-autoconfig).
+    # Without --arith-autoconfig it would leak @arithmetic_optimized (its name and
+    # a usage example) into the prompt without that decorator's own guidance, so
+    # the whole subsection is suppressed in that case.
+    if (abc_optimize or flowy_optimize) and arith_autoconfig:
         stacking = _extract_md_section(_OPTIMIZATION_DECORATORS_MD, "Stacking decorators")
         if stacking:
             # The README's stacking example uses @abc_optimized as the outer
@@ -358,6 +558,8 @@ def _build_optimization_guidance(abc_optimize: bool, flowy_optimize: bool,
     # --- Core arithmetic restriction ---
     if dont_touch_main_arith:
         parts.append(_CORE_ARITH_RESTRICTION)
+        if abc_optimize or flowy_optimize:
+            parts.append(_CORE_ARITH_DECORATOR_BOUNDARY)
 
     return "\n".join(parts)
 
@@ -368,14 +570,25 @@ _REFERENCES_HEADER = (
 )
 
 
+# Measurement-scope fact appended to every cost-metric note: true for every
+# metric and benchmark, so it lives here rather than in per-metric descriptions.
+COST_SCOPE_NOTE = (
+    "Cost is measured on your design alone. The testbench and everything it "
+    "owns (checking logic, the external memories, etc.) is "
+    "not synthesized and contributes nothing to area, delay, power, or energy.")
+
+
 # ---------------------------------------------------------------------------
 # System prompt builders
 # ---------------------------------------------------------------------------
 
 def build_system_prompt(description: str, cost_metric_name: str, extra: str = "",
                         target_delay_is_settable: bool = False,
-                        max_steps: int = 20) -> str:
+                        max_steps: int = 20, cost_metric_note: str = "") -> str:
     references_block = _build_references_block(VERILOG_REFERENCES)
+    cost_note_block = (f"\n\n**Cost metric `{cost_metric_name}`:** {cost_metric_note} "
+                       f"{COST_SCOPE_NOTE}" if cost_metric_note else
+                       f"\n\n**Cost metric `{cost_metric_name}`:** {COST_SCOPE_NOTE}")
 
     run_eval_line = (
         f"- run_evaluation(filename[, target_delay]): Run evaluation on the given design file. "
@@ -393,7 +606,7 @@ def build_system_prompt(description: str, cost_metric_name: str, extra: str = ""
     creativity_block = _CREATIVITY_AND_EVAL_BLOCK.format(cost_metric_name=cost_metric_name)
     important_common = _IMPORTANT_COMMON.format(max_steps=max_steps)
 
-    return f"""You are an RTL (Register Transfer Level) design agent. Your task is to create a Verilog/SystemVerilog design that satisfies the given specification, is functionally correct, and has minimal cost ({cost_metric_name}).
+    return f"""You are an RTL (Register Transfer Level) design agent. Your task is to create a Verilog/SystemVerilog design that satisfies the given specification, is functionally correct, and has minimal cost ({cost_metric_name}).{cost_note_block}
 
 ## Specification
 {description}
@@ -401,7 +614,6 @@ def build_system_prompt(description: str, cost_metric_name: str, extra: str = ""
 ## Tools
 {_TOOLS_FILE_OPS}
 {run_eval_line}
-- done: Signal completion (only use when truly stuck with no more ideas)
 
 ## Strategy
 1. Lay out an action plan. Try to cover a diverse set of approaches in your plan to increase the chances of finding a good solution within the step limit. Also once you find a new best solution, explore close solutions. Trade off exploration with exploitation.
@@ -429,18 +641,26 @@ def build_spirehdl_system_prompt(description: str, cost_metric_name: str, extra:
                                   abc_optimize: bool = False,
                                   arith_autoconfig: bool = False,
                                   dont_touch_main_arith: bool = False,
-                                  fsm_optimize: bool = False) -> str:
-    references_block = _build_references_block(SPIREHDL_REFERENCES)
+                                  fsm_optimize: bool = False,
+                                  cost_metric_note: str = "") -> str:
+    # The react loop inlines the reference sources. (The OpenCode path uses the lean
+    # pointer-based renderer in core.agents_md instead.)
+    gate = dict(abc_optimize=abc_optimize, flowy_optimize=flowy_optimize,
+                arith_autoconfig=arith_autoconfig, fsm_optimize=fsm_optimize)
+    references_block = _build_references_block(SPIREHDL_REFERENCES, **gate)
+    cost_note_block = (f"\n\n**Cost metric `{cost_metric_name}`:** {cost_metric_note} "
+                       f"{COST_SCOPE_NOTE}" if cost_metric_note else
+                       f"\n\n**Cost metric `{cost_metric_name}`:** {COST_SCOPE_NOTE}")
 
     run_eval_line = (
-        f"- run_evaluation(filename[, target_delay]): Run the given SpireHDL .py file "
-        f"(which writes Verilog via m.to_verilog_file), "
+        f"- run_evaluation(filename[, target_delay]): Run the given Spire .py file "
+        f"(which writes Verilog via Component().to_verilog_file(...)), "
         f"then run evaluation (correctness via Verilator + cost via Yosys {cost_metric_name}). "
         f"The filename must be your main design file (e.g. 'design.py'). "
         f"Optionally pass target_delay ({target_delay_time_unit}) to override the synthesis timing constraint."
         if target_delay_is_settable else
-        f"- run_evaluation(filename): Run the given SpireHDL .py file "
-        f"(which writes Verilog via m.to_verilog_file), "
+        f"- run_evaluation(filename): Run the given Spire .py file "
+        f"(which writes Verilog via Component().to_verilog_file(...)), "
         f"then run evaluation (correctness via Verilator + cost via Yosys {cost_metric_name}). "
         f"The filename must be your main design file (e.g. 'design.py')."
     )
@@ -449,62 +669,109 @@ def build_spirehdl_system_prompt(description: str, cost_metric_name: str, extra:
     strategy_steps = _STRATEGY_STEPS_3_TO_7.format(cost_metric_name=cost_metric_name)
     creativity_block = _CREATIVITY_AND_EVAL_BLOCK.format(cost_metric_name=cost_metric_name)
     important_common = _IMPORTANT_COMMON.format(max_steps=max_steps)
+    # Curated synthesis-quality hints from spire's hints.md (added 2026-07-29;
+    # previously only the opencode backend inlined hints.md — the ReAct prompt
+    # never carried them). Only this section: the API/pattern parts of
+    # hints.md duplicate the overview above.
+    synthesis_quality_notes = _extract_md_section(
+        _SPIRE_HINTS_MD, "Synthesis-quality notes").replace(
+        "## Synthesis-quality notes", "### Synthesis-quality notes", 1)
+    synthesis_quality_notes = _scrub_gated_features(synthesis_quality_notes, **gate)
 
-    return f"""You are an RTL design agent using SpireHDL, a Python EDSL for hardware description. Your task is to create a design that satisfies the given specification, is functionally correct, and has minimal cost ({cost_metric_name}).
+    return f"""You are an RTL design agent using Spire, a Python EDSL for hardware description. Your task is to create a design that satisfies the given specification, is functionally correct, and has minimal cost ({cost_metric_name}).{cost_note_block}
 
 ## Specification
 {description}
 
-## SpireHDL Overview
-SpireHDL is a Python embedded DSL that generates synthesizable Verilog. You write a Python script that constructs a hardware Module using the SpireHDL API, then writes Verilog to a file via `m.to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}")`.
+## Spire Overview
+Spire is a Python embedded DSL that generates synthesizable Verilog. You write a Python script that defines a hardware `Component` using the Spire API, then writes Verilog to a file via `Component().to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", name="<module_name>")`.
 
 ### Canonical Pattern
 ```python
-from spirehdl.spirehdl_module import Module
-from spirehdl.spirehdl import UInt, Bool, SInt, Const, mux, cat
+from spire import Component, IORecord, Input, Output, UInt, SInt, Bool
+from spire.expr import Const, mux, cat
 
-m = Module("mult8", with_clock=False, with_reset=False)
-a = m.input(UInt(8), "a")
-b = m.input(UInt(8), "b")
-p = m.output(UInt(16), "p")
+class Mult8(Component):
+    def __init__(self):
+        # Declare IO with IORecord: the field name becomes the signal name,
+        # Input/Output set the direction and the bit-precise type.
+        self.io = IORecord(
+            a=Input(UInt(8)),
+            b=Input(UInt(8)),
+            p=Output(UInt(16)),
+        )
+        self.elaborate()
 
-p <<= a * b
+    def elaborate(self):
+        # Drive outputs with <<=; intermediate expressions need no explicit wires.
+        self.io.p <<= self.io.a * self.io.b
 
-m.to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}")
+# `name` sets the emitted Verilog module name and MUST match the specification.
+Mult8().to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", name="mult8")
 ```
 
 ### Key API
-- `Module(name, with_clock=False, with_reset=False)` — Create a module
-- `m.input(UInt(N), "name")` — Declare input port
-- `m.output(UInt(N), "name")` — Declare output port
-- `m.wire(UInt(N), "name")` — Declare internal wire
-- `signal <<= expr` — Drive a signal (combinational assignment)
-- Types: `UInt(N)`, `SInt(N)`, `Bool()`
-- `Const(value, type)` — Constant literal, e.g. `Const(0, UInt(1))`, `Const(3, SInt(8))`
+- `class MyDesign(Component)` — subclass `Component`. In `__init__`, set `self.io = IORecord(...)` then call `self.elaborate()`; put the logic in `elaborate(self)`.
+- `IORecord(a=Input(UInt(8)), s=Output(UInt(9)), ...)` — declare ports. The keyword name becomes the signal name; `Input`/`Output` set the direction and type. Access ports as `self.io.a`, `self.io.s`.
+- `self.io.out <<= expr` — Drive a signal (combinational assignment).
+- Types: `UInt(N)`, `SInt(N)`, `Bool()` — `UInt(N)`/`SInt(N)` take **exactly one** argument (the width N).
+- `Const(value, type)` — Constant literal, e.g. `Const(0, UInt(1))`, `Const(3, SInt(8))` (import from `spire.expr`).
+- `Wire(UInt(N))` / `Register(UInt(N), init=0)` — optional internal wire / clocked register (import from `spire`). **No need to pass a name** — names are auto-inferred from the Python variable.
 - Operators: `+`, `-`, `*`, `&`, `|`, `^`, `~`, `<<`, `>>`, `==`, `!=`, `<`, `<=`, `>`, `>=`
-- `mux(sel, a, b)` — Ternary: sel ? a : b
-- `cat(a, b, ...)` — Concatenation (LSB first, i.e. `cat(a, b)` places `a` in lower bits and `b` in higher bits)
+- `mux(sel, a, b)` — Ternary: sel ? a : b (import from `spire.expr`).
+- `cat(a, b, ...)` — Concatenation, LSB first: `cat(a, b)` places `a` in lower bits and `b` in higher bits (import from `spire.expr`).
 - `signal[i]` — Bit select; `signal[lo:hi]` — Bit slice (Python-style, exclusive upper bound). **Do NOT use Verilog's `+:` part-select syntax** — write `signal[lo : lo+N]`, not `signal[lo +: N]`.
-- `m.to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}")` — Write Verilog directly to a file. Pass `simplify=True` (e.g. `m.to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", simplify=True)`) to run a peephole simplification pass before emission (constant folding, boolean identities, trivial-mux collapse, mux-tree guard substitution). It often shrinks the output and can improve synthesis quality, but it adds significant compile time and may time out on larger or more complex circuits. Default is off.
-- mostly no need to declare wires for intermediate expressions; just create them inline: a = b + c, vs a = m.wire(UInt(8), "a"); a <<= b + c.
+- `Component().to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", name="<module_name>")` — Write Verilog directly to a file. Do **not** pass `simplify=True`: the peephole pass is experimental and its guard-substitution rewrite expands shared logic exponentially, so it times out on datapath-sized designs. Leave it at its default (off).
+- Mostly no need to declare wires for intermediate expressions; just create them inline: `t = b + c`, versus `t = Wire(UInt(8)); t <<= b + c`.
+
+{synthesis_quality_notes}
+
+### Sequential Designs (clock / reset)
+Use `Register` for state and drive it with `<<=`. Pass `with_clock=True` (and `with_reset=True` when registers have a reset value) to `to_verilog_file`:
+```python
+from spire import Component, IORecord, Input, Output, UInt
+from spire.expr import Register
+
+class Mac(Component):
+    def __init__(self):
+        self.io = IORecord(a=Input(UInt(16)), b=Input(UInt(16)), acc_out=Output(UInt(32)))
+        self.elaborate()
+
+    def elaborate(self):
+        acc = Register(UInt(32), init=0)          # name auto-inferred as "acc"
+        acc <<= acc + self.io.a * self.io.b
+        self.io.acc_out <<= acc
+
+Mac().to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", name="mac", with_clock=True, with_reset=True)
+```
+
+### Hierarchical Designs
+Instantiate a sub-`Component`, wire its `.io`, and its logic is embedded automatically:
+```python
+adder = Adder(width=8)      # some other Component subclass
+adder.io.a <<= self.io.x
+adder.io.b <<= self.io.y
+self.io.sum <<= adder.io.sum
+```
 
 ### Common Mistakes — Avoid These
 - **WRONG slicing syntax**: Do NOT use Verilog's `+:` part-select. Write `signal[lo : lo+N]`, not `signal[lo +: N]`.
 - **Width packing bug**: See "Signal Width Inference" below.
+- **Do NOT bypass Spire**: express the whole design through the API — never write Verilog directly from Python (no `open(...).write(...)` / string templates).
 
 ### Signal Width Inference — CRITICAL for correct output packing
-SpireHDL automatically infers signal widths from arithmetic expressions. The result of an addition or multiplication may be **wider than you expect** (e.g., summing four 8-bit products gives a 10-bit value, then adding a 10-bit operand gives 11 or 12 bits). When you pass signals to `cat()`, the concatenation uses each signal's **inferred width**, not the output port's target width.
+Spire automatically infers signal widths from arithmetic expressions. The result of an addition or multiplication may be **wider than you expect** (e.g., summing four 8-bit products gives a 10-bit value, then adding a 10-bit operand gives 11 or 12 bits). When you pass signals to `cat()`, the concatenation uses each signal's **inferred width**, not the output port's target width.
 
-**Common pitfall (bug)**: If you compute `y[i][j] = sum_of_products + c[i][j]` and the inferred width is 12 bits, then `cat(*results)` packs elements at 12-bit strides. But if the specification requires 11-bit element strides in the output bus, the packed output will be wrong — every element will be at the wrong bit offset.
+**Common pitfall (bug)**: If you compute `results[k] = sum_of_products + c[k]` and the inferred width is 12 bits, then `cat(*results)` packs elements at 12-bit strides. But if the specification requires 11-bit element strides in the output bus, the packed output will be wrong — every element will be at the wrong bit offset.
 
 **Fix**: Before packing with `cat()`, explicitly truncate each element to the required bit width using slicing:
 ```python
 # Correct: truncate each result to exactly 11 bits
-y <<= cat(*[result[0:11] for result in results])
+self.io.y <<= cat(*[result[0:11] for result in results])
 ```
 Tip: If necessary, check the generated Verilog wire widths to verify element sizes match the specification.
 
-### SpireHDL API Notes
+### Spire API Notes
 - `UInt(N)` takes **exactly one argument** (the bit-width N). Use `Const(value, UInt(N))` to create a constant signal.
 - When accumulating signals in a loop, prefer starting from the first signal element rather than from a zero constant, to avoid an unnecessary adder level:
   ```python
@@ -514,32 +781,17 @@ Tip: If necessary, check the generated Verilog wire widths to verify element siz
       sum_val = sum_val + a_elem[i][k] * b_elem[k][j]
   result = sum_val + c_elem[i][j]
   ```
-- To force an intermediate result to a specific bit width, assign it to a named wire: `w = m.wire(UInt(N), "name"); w <<= expr` — this tells SpireHDL (and Yosys) the exact width, which can affect synthesis quality. Named wires create explicit cut-points in the circuit, helping Yosys optimise each stage independently. For a 4-input multiply-accumulate this looks like:
-  ```python
-  # Pre-declare all products as explicit 8-bit wires, then build the adder tree:
-  prod = [[[m.wire(UInt(8), f"p_{{i}}_{{k}}_{{j}}") for j in range(4)] for k in range(4)] for i in range(4)]
-  for i in range(4):
-      for k in range(4):
-          for j in range(4):
-              prod[i][k][j] <<= a_elem[i][k] * b_elem[k][j]
-  # Then for each output element (i,j), build the adder tree:
-  s01 = m.wire(UInt(9),  f"s{{i}}{{j}}_01"); s01 <<= prod[i][0][j] + prod[i][1][j]
-  s23 = m.wire(UInt(9),  f"s{{i}}{{j}}_23"); s23 <<= prod[i][2][j] + prod[i][3][j]
-  sp  = m.wire(UInt(10), f"sp{{i}}{{j}}");   sp  <<= s01 + s23
-  result = sp + c_elem   # 11-bit final (truncate before cat)
-  ```
-  Precomputing all products as explicit 8-bit wires before the adder tree has been observed to give better delay than computing products inline. Note that the exact ordering and naming of wire declarations can also slightly affect synthesis timing, so it is worth trying variations.
+- To force an intermediate result to a specific bit width, assign it to an explicit `Wire`: `w = Wire(UInt(N)); w <<= expr` — this tells Spire (and Yosys) the exact width, which can affect synthesis quality. Explicit wires create cut-points in the circuit, helping Yosys optimise each stage independently. Precomputing products as explicit wires before an adder tree has been observed to give better delay than computing products inline; exact ordering can also slightly affect synthesis timing, so it is worth trying variations.
 
 ### How It Works
-1. You create a `.py` file (e.g. `design.py`) using the SpireHDL API
-2. Your script writes Verilog directly via `m.to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}")`
+1. You create a `.py` file (e.g. `design.py`) using the Spire API
+2. Your script writes Verilog directly via `Component().to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", name="<module_name>")`
 3. The framework runs your script; the generated Verilog file is evaluated for correctness and cost
 4. You can split helpers across multiple `.py` files — your working directory is on the Python path, so plain imports work: from helper import build_adder
 
 ## Tools
 {_TOOLS_FILE_OPS}
 {run_eval_line}
-- done: Signal completion (only use when truly stuck with no more ideas, but better have the 'I can do it attitude' and keep on trying)
 
 ## Strategy
 1. Lay out an action plan. Try to cover a diverse set of approaches in your plan to increase the chances of finding a good solution within the step limit. Also once you find a new best solution, explore close solution. Trade off exploration with exploitation.
@@ -550,14 +802,13 @@ Tip: If necessary, check the generated Verilog wire widths to verify element siz
 
 ## Important
 {important_common}
-- Your Python file MUST write Verilog using `m.to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}")`.
-- You MUST use the SpireHDL API to describe your design. Do NOT bypass SpireHDL by writing Verilog directly from Python (e.g. via `open(...).write(...)` or string templates). The entire design must be expressed through SpireHDL constructs.
+- Your Python file MUST write Verilog using `Component().to_verilog_file("{SPIREHDL_VERILOG_OUTPUT}", name="<module_name>")`.
+- You MUST use the Spire API to describe your design. Do NOT bypass Spire by writing Verilog directly from Python (e.g. via `open(...).write(...)` or string templates). The entire design must be expressed through Spire constructs.
 - The generated Verilog module name and ports must match the specification exactly.
 - You may split logic across multiple `.py` files — your working directory is on the Python path, so plain imports work: `from helper import build_adder`.
 - IMPORTANT: Use Python features creatively — recursion, loops, helper functions, classes, optimization routines, debug prints, in-code analysis to pick the best variant, etc. are all fair game when constructing the hardware logic.
 {target_delay_note}
-{_DELAY_OPTIMIZATION_TIPS}
-
+{_delay_tips(abc_optimize)}
 {_build_optimization_guidance(abc_optimize, flowy_optimize, arith_autoconfig, dont_touch_main_arith, fsm_optimize)}
 
 {_REFERENCES_HEADER}
@@ -588,8 +839,11 @@ AMARANTH_REFERENCES = [
 
 def build_amaranth_system_prompt(description: str, cost_metric_name: str, extra: str = "",
                                   target_delay_is_settable: bool = False,
-                                  max_steps: int = 20) -> str:
+                                  max_steps: int = 20, cost_metric_note: str = "") -> str:
     references_block = _build_references_block(AMARANTH_REFERENCES)
+    cost_note_block = (f"\n\n**Cost metric `{cost_metric_name}`:** {cost_metric_note} "
+                       f"{COST_SCOPE_NOTE}" if cost_metric_note else
+                       f"\n\n**Cost metric `{cost_metric_name}`:** {COST_SCOPE_NOTE}")
 
     run_eval_line = (
         f"- run_evaluation(filename[, target_delay]): Run the given Amaranth .py file "
@@ -609,7 +863,7 @@ def build_amaranth_system_prompt(description: str, cost_metric_name: str, extra:
     creativity_block = _CREATIVITY_AND_EVAL_BLOCK.format(cost_metric_name=cost_metric_name)
     important_common = _IMPORTANT_COMMON.format(max_steps=max_steps)
 
-    return f"""You are an RTL design agent using Amaranth HDL, a Python library for hardware description. Your task is to create a design that satisfies the given specification, is functionally correct, and has minimal cost ({cost_metric_name}).
+    return f"""You are an RTL design agent using Amaranth HDL, a Python library for hardware description. Your task is to create a design that satisfies the given specification, is functionally correct, and has minimal cost ({cost_metric_name}).{cost_note_block}
 
 ## Specification
 {description}
@@ -752,7 +1006,6 @@ with open("{AMARANTH_VERILOG_OUTPUT}", "w") as f:
 ## Tools
 {_TOOLS_FILE_OPS}
 {run_eval_line}
-- done: Signal completion (only use when truly stuck with no more ideas)
 
 ## Strategy
 1. Lay out an action plan covering diverse approaches.

@@ -1,5 +1,6 @@
 """Correctness evaluation via Verilator simulation."""
 
+import os
 import re
 import shutil
 import subprocess
@@ -29,6 +30,9 @@ class CorrectnessResult:
     testbench_checks: List[Dict[str, Any]] = field(default_factory=list)
     total_checks: int = 0
     passed_checks: int = 0
+    # Optional scalar statistics scraped from the simulation (e.g. {"cycles": C}
+    # from a TB_CYCLES line). Empty for testbenches that don't emit them.
+    sim_stats: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def pass_rate(self) -> float:
@@ -68,32 +72,118 @@ verilator_common_flags = [
 ]
 
 
+# X/Z is banned in designs (tb.sv exempt): 2-state sim folds X to a constant while
+# synthesis treats it as don't-care, so a design can pass every vector yet synthesize wrong.
+_XZ_LITERAL_RE = re.compile(
+    r"'\s*[sS]?[bodhBODH]\s*[0-9a-fA-F_xXzZ?]*[xXzZ?]|'[xXzZ]\b|\bcase[xz]\b")
+
+
+def _xz_dontcare_hits(source: Path) -> List[str]:
+    """Return 'line N: <text>' for each X/Z don't-care use in a design file
+    (comments and string literals stripped)."""
+    hits = []
+    in_block = False
+    try:
+        text = source.read_text(errors="replace")
+    except OSError:
+        return hits
+    for num, line in enumerate(text.splitlines(), 1):
+        if in_block:
+            end = line.find("*/")
+            if end < 0:
+                continue
+            line = line[end + 2:]
+            in_block = False
+        line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+        line = re.sub(r"/\*.*?\*/", " ", line)
+        start = line.find("/*")
+        if start >= 0:
+            line = line[:start]
+            in_block = True
+        line = line.split("//")[0]
+        if _XZ_LITERAL_RE.search(line):
+            hits.append(f"line {num}: {line.strip()}")
+    return hits
+
+# Gate-level netlists simulate ~10x slower than RTL and ABC-derived ones are
+# also slow to LINT, so both steps need a generous default. Override per run
+# with RTLSCOUT_SIM_TIMEOUT.
+SIM_TIMEOUT = int(os.environ.get("RTLSCOUT_SIM_TIMEOUT", "900"))
+
+
+
 def lint(sources: List[Path], workdir: Path) -> SimResult:
+    xz_report = []
+    for s in sources:
+        if s.name == "tb.sv":
+            continue
+        hits = _xz_dontcare_hits(s)
+        if hits:
+            xz_report.append(f"{s.name}:\n  " + "\n  ".join(hits))
+    if xz_report:
+        return SimResult(
+            False, "",
+            "X/Z don't-care lint failed: designs must not use X/Z literals or "
+            "casex/casez. 2-state simulation folds X to a constant (so vectors "
+            "can still pass) while synthesis treats X as a don't-care and may "
+            "implement different hardware. Fully specify every output and "
+            "state transition.\n" + "\n".join(xz_report), 1)
     if shutil.which("verilator") is None:
         return SimResult(False, "", "verilator not found", 127)
     args = ["verilator", "--lint-only", "--timing", "--sv"] + verilator_common_flags + [str(s.resolve()) for s in sources]
-    return _run(args, workdir.resolve())
+    # ABC-derived netlists can take minutes to lint (measured 158 s), so lint
+    # shares the generous verification budget rather than _run's 30 s default.
+    return _run(args, workdir.resolve(), timeout=SIM_TIMEOUT)
 
 
-def simulate(sources: List[Path], top_module: str, workdir: Path, build_timeout: int = 180) -> SimResult:
+def simulate(sources: List[Path], top_module: str, workdir: Path, build_timeout: int = None,
+             sim_timeout: int = None) -> SimResult:
+    # Build, lint and sim all share SIM_TIMEOUT: verilator is slow on ABC-derived
+    # gate-level netlists at every stage, and a build cut short is reported as a
+    # correctness failure, indistinguishable from a genuinely broken design.
+    if sim_timeout is None:
+        sim_timeout = SIM_TIMEOUT
+    if build_timeout is None:
+        build_timeout = SIM_TIMEOUT
     if shutil.which("verilator") is None:
         return SimResult(False, "", "verilator not found", 127)
     abs_workdir = workdir.resolve()
     obj_dir = abs_workdir / "obj_dir"
     obj_dir.mkdir(exist_ok=True)
+    # -O0 only for sequential ABC-derived netlists (keyed on ABC's "written by
+    # ABC" header): Verilator's expression inlining blows up their compile,
+    # while -O0 badly slows simulation of everything else, so normal RTL keeps
+    # the optimizer. No -j: the caller already parallelizes evals.
+    is_abc_netlist = False
+    for s in sources:
+        try:
+            txt = s.read_text(errors="ignore")
+        except OSError:
+            continue
+        if "written by ABC" in txt and "always @" in txt:
+            is_abc_netlist = True
+            break
     build_args = [
         "verilator", "--binary", "--sv", "--top-module", top_module,
         "-o", "simv",
-    ] + verilator_common_flags + [str(s.resolve()) for s in sources]
-    build = _run(build_args, abs_workdir, timeout=build_timeout)
-    if not build.ok:
-        return SimResult(
-            ok=False,
-            stdout=build.stdout,
-            stderr=build.stderr,
-            returncode=build.returncode,
-        )
-    return _run([str(obj_dir / "simv")], abs_workdir)
+    ] + (["-O0"] if is_abc_netlist else []) + verilator_common_flags \
+        + [str(s.resolve()) for s in sources]
+    try:
+        build = _run(build_args, abs_workdir, timeout=build_timeout)
+        if not build.ok:
+            return SimResult(
+                ok=False,
+                stdout=build.stdout,
+                stderr=build.stderr,
+                returncode=build.returncode,
+            )
+        # Gate-level netlists (e.g. deepsyn AIGs) simulate ~10x slower than
+        # behavioral RTL; the old 30 s default silently killed them.
+        return _run([str(obj_dir / "simv")], abs_workdir, timeout=sim_timeout)
+    finally:
+        # Pure scratch: all diagnostics are captured in the returned SimResult and nothing downstream reads
+        # obj_dir, so remove it here — workspaces stay free of build residue by construction.
+        shutil.rmtree(obj_dir, ignore_errors=True)
 
 
 def parse_testbench_checks(sim_stdout: str, sim_stderr: str) -> List[Dict[str, Any]]:
@@ -120,6 +210,31 @@ def parse_testbench_checks(sim_stdout: str, sim_stderr: str) -> List[Dict[str, A
     raise ValueError("No TB_SUMMARY line found in simulation output" +
                      f"\nLast 1000 characters of stdout:\n{last_1000_characters_stdout}" +
                      f"\nLast 1000 characters of stderr:\n{last_1000_characters_stderr}")
+
+
+def parse_sim_stats(sim_stdout: str, sim_stderr: str) -> Dict[str, Any]:
+    """Scrape optional scalar statistics from simulation output.
+
+    Recognizes ``TB_CYCLES total=<C>`` (cycles reset->done), ``TB_READS
+    total=<R>`` and ``TB_WRITES total=<W>`` (read/write memory accesses, for the
+    data-movement energy metrics). Tolerant by design: returns ``{}`` when no
+    such lines are present, so testbenches that don't emit them (every other
+    benchmark) are unaffected. The last occurrence of each wins.
+    """
+    stats: Dict[str, Any] = {}
+    tag_to_key = {"TB_CYCLES": "cycles", "TB_READS": "reads", "TB_WRITES": "writes"}
+    lines = (sim_stdout + "\n" + sim_stderr).splitlines()
+    for line in lines:
+        tag = next((t for t in tag_to_key if t in line), None)
+        if tag is None:
+            continue
+        kv = {k: v for tok in line.split() if "=" in tok for k, v in [tok.split("=", 1)]}
+        if "total" in kv:
+            try:
+                stats[tag_to_key[tag]] = int(kv["total"])
+            except ValueError:
+                pass
+    return stats
 
 
 def evaluate_correctness(workdir: Path, design_file: Optional[Path] = None) -> CorrectnessResult:
@@ -149,6 +264,7 @@ def evaluate_correctness(workdir: Path, design_file: Optional[Path] = None) -> C
     total = len(checks)
     passed_checks = sum(1 for c in checks if c.get("passed"))
     all_passed = sim_result.ok and lint_result.ok
+    sim_stats = parse_sim_stats(sim_result.stdout, sim_result.stderr)
 
     return CorrectnessResult(
         passed=all_passed,
@@ -162,4 +278,5 @@ def evaluate_correctness(workdir: Path, design_file: Optional[Path] = None) -> C
         testbench_checks=checks,
         total_checks=total,
         passed_checks=passed_checks,
+        sim_stats=sim_stats,
     )

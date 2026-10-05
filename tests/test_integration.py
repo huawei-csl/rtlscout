@@ -1,5 +1,6 @@
 """Integration tests for run_benchmark, run_multirun, and run_eval."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -15,6 +16,62 @@ module adder(input [7:0] a, b, output [7:0] sum);
   assign sum = a + b;
 endmodule
 """
+
+
+def _fingerprint(d: Path):
+    return sorted((p.relative_to(d).as_posix(), p.stat().st_size, p.stat().st_mtime_ns)
+                  for p in d.rglob("*") if p.is_file())
+
+
+@requires_verilator
+@requires_yosys
+def test_run_eval_cli_sandbox_leaves_source_pristine(tmp_path):
+    """run_eval.py's default mode runs in a throwaway sandbox: the source dir
+    (e.g. a benchmark context/) must be byte-and-mtime identical afterwards —
+    no tb.sv/vectors.dat overlay, no obj_dir, no design.v."""
+    import subprocess, sys
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "design.sv").write_text(SIMPLE_ADDER_VERILOG)
+    (src / ".spire_cache").mkdir()
+    (src / ".spire_cache" / "marker.json").write_text("{}")  # must survive untouched
+
+    before = _fingerprint(src)
+    proc = subprocess.run(
+        [sys.executable, "run_eval.py", str(src / "design.sv"),
+         "--benchmark", str(SIMPLE_ADDER_ROOT), "--cost-metric", "yosys_cells"],
+        cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Correctness: PASS" in proc.stdout
+    assert "(sandbox)" in proc.stdout
+    assert _fingerprint(src) == before
+
+
+@requires_verilator
+@requires_yosys
+def test_run_eval_cli_in_place(tmp_path):
+    """--in-place runs in the source dir; the inputs run_eval copied in
+    (tb.sv) and the build scratch (obj_dir) are cleaned, the source stays."""
+    import subprocess, sys
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "design.sv").write_text(SIMPLE_ADDER_VERILOG)
+
+    proc = subprocess.run(
+        [sys.executable, "run_eval.py", str(src / "design.sv"), "--in-place",
+         "--benchmark", str(SIMPLE_ADDER_ROOT), "--cost-metric", "yosys_cells"],
+        cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "Correctness: PASS" in proc.stdout
+    assert "(sandbox)" not in proc.stdout
+    leftovers = {p.name for p in src.iterdir()}
+    assert "design.sv" in leftovers
+    assert "tb.sv" not in leftovers      # copied input removed at exit
+    assert "obj_dir" not in leftovers    # build scratch removed by simulate()
 
 
 @requires_verilator
@@ -44,10 +101,35 @@ def test_run_eval_simple_adder(tmp_path):
     assert result.correctness.passed_checks == 3
 
 
+@requires_yosys
+def test_run_eval_skip_sim_cec_only(tmp_path):
+    """run_rtl_sim=False (run_eval.py --skip-rtl-sim / db-score): no testbench needed,
+    correctness is skipped, pass comes from the CEC verdict alone — and pass_rate is
+    None (not measured), not a misleading 0.0 on a formally proven pass."""
+    from core.evaluation import evaluate
+
+    workdir = tmp_path / "workspace"
+    workdir.mkdir()
+    (workdir / "design.sv").write_text(SIMPLE_ADDER_VERILOG)
+    golden = tmp_path / "golden.v"
+    golden.write_text(SIMPLE_ADDER_VERILOG)
+
+    result = evaluate(workdir=workdir, design_top_module="adder", design_file="design.sv",
+                      run_rtl_sim=False, cec_reference=golden)
+
+    assert result.correctness is None
+    assert result.passed                      # CEC-proven equivalent to the golden
+    assert result.pass_rate is None
+    d = result.to_dict()
+    assert d["pass_rate"] is None and d["correctness"] is None
+
+
 @requires_verilator
 @requires_yosys
-def test_run_benchmark_simple_adder(tmp_path):
+def test_run_benchmark_simple_adder(tmp_path, monkeypatch):
     """Run the agent loop on simple_adder with a fake Verilog provider."""
+    # The done tool is off by default (6b72f6e); this test exercises the done path.
+    monkeypatch.setenv("RTLSCOUT_ALLOW_DONE", "1")
     from core.benchmarks import load_benchmark
     from core.runner import run_agent_on_benchmark
 
@@ -71,7 +153,7 @@ def test_run_benchmark_simple_adder(tmp_path):
 @requires_verilator
 @requires_yosys
 def test_run_benchmark_simple_adder_spirehdl(tmp_path):
-    """Run the agent loop on simple_adder with a fake SpireHDL provider."""
+    """Run the agent loop on simple_adder with a fake Spire provider."""
     from core.benchmarks import load_benchmark
     from core.runner import run_agent_on_benchmark
 
@@ -96,6 +178,7 @@ def test_run_benchmark_simple_adder_spirehdl(tmp_path):
 @requires_yosys
 def test_run_multirun_simple_adder(tmp_path):
     """Run multirun on simple_adder with a fake Verilog provider."""
+    from core.agent_backend import BackendConfig
     from core.multirun import run_multirun
 
     summary = run_multirun(
@@ -107,6 +190,7 @@ def test_run_multirun_simple_adder(tmp_path):
         elite_size=2,
         cost_metric="transistors",
         runs_root=tmp_path / "ms_runs",
+        backend_cfg=BackendConfig(design_db_skills=True),
     )
 
     assert summary["global_best_cost"] is not None
@@ -115,11 +199,18 @@ def test_run_multirun_simple_adder(tmp_path):
     passing = [r for r in summary["runs"] if r.get("passed")]
     assert len(passing) >= 1
 
+    # design_db_skills=True defaults to a campaign DB shared by all runs, pre-created and
+    # recorded in the campaign config (react runs ignore the layer — resolution is backendless).
+    assert (tmp_path / "ms_runs" / "design_db").is_dir()
+    config = json.loads((tmp_path / "ms_runs" / "config.json").read_text())
+    assert config["design_db_skills"] is True
+    assert config["design_db_path"] == str(tmp_path / "ms_runs" / "design_db")
+
 
 @requires_verilator
 @requires_yosys
 def test_run_multirun_simple_adder_spirehdl(tmp_path):
-    """Run multirun on simple_adder with a fake SpireHDL provider."""
+    """Run multirun on simple_adder with a fake Spire provider."""
     from core.multirun import run_multirun
 
     summary = run_multirun(

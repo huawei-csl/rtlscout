@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -16,10 +17,14 @@ from typing import Any, Dict, List, Optional
 from core.cost import CostMetric, YosysTransistorCost
 from core.evaluation import evaluate
 from core.llm_client import LLMClient, TokenUsage
-from core.prompts import build_amaranth_system_prompt, build_spirehdl_system_prompt, build_system_prompt
+from core.prompts import MAX_TOOL_CALLS_PER_STEP, build_amaranth_system_prompt, build_spirehdl_system_prompt, build_system_prompt
 from tech_eval.ppa_extract.core.template import target_delay_time_unit
 
-def _build_tools(target_delay_is_settable: bool) -> list:
+# Default read_file cap: a no-argument read returns at most this many characters, for every file
+# type alike (a whole-file default would let e.g. a 300 KB vectors.dat flood the context).
+READ_FILE_DEFAULT_MAX_CHARS = 5_000
+
+def _build_tools(target_delay_is_settable: bool, allow_done: bool = False) -> list:
     """Build the tool definitions list for the agent.
 
     When target_delay_is_settable is True the run_evaluation tool exposes an
@@ -38,7 +43,7 @@ def _build_tools(target_delay_is_settable: bool) -> list:
             "description": f"Optional target delay in {target_delay_time_unit} to override the default for this evaluation.",
         }
 
-    return [
+    tools = [
         {
             "type": "function",
             "function": {
@@ -112,11 +117,24 @@ def _build_tools(target_delay_is_settable: bool) -> list:
             "type": "function",
             "function": {
                 "name": "read_file",
-                "description": "Read the contents of a file in the working directory",
+                "description": "Read the contents of a file in the working directory. "
+                               f"By default returns the whole file up to {READ_FILE_DEFAULT_MAX_CHARS} characters; "
+                               "longer files are cut off there with a note. "
+                               "Pass offset/limit to read any line range in full.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "filename": {"type": "string", "description": "Name of the file to read"},
+                        "offset": {
+                            "type": "integer",
+                            "description": "1-based line number to start reading from. "
+                                           "Omit to start at the first line.",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Maximum number of lines to return (from offset). "
+                                           "Omit to read to the end of the file.",
+                        },
                     },
                     "required": ["filename"],
                 },
@@ -134,7 +152,14 @@ def _build_tools(target_delay_is_settable: bool) -> list:
                 },
             },
         },
-        {
+    ]
+    # The done tool is DISABLED by default (2026-08-03 user decision): agents
+    # repeatedly quit early against explicit prompt instructions (observed on
+    # GLM p1_area run5 at step 4/30). Best-design tracking is monotone, so
+    # running to max_steps is QoR-safe; the summary phase runs either way.
+    # RTLSCOUT_ALLOW_DONE=1 restores the old escape hatch.
+    if allow_done:
+        tools.append({
             "type": "function",
             "function": {
                 "name": "done",
@@ -147,8 +172,8 @@ def _build_tools(target_delay_is_settable: bool) -> list:
                     "required": [],
                 },
             },
-        },
-    ]
+        })
+    return tools
 
 
 @dataclass
@@ -225,7 +250,8 @@ class RTLAgent:
         self.run_cec = run_cec
         self.cec_reference = cec_reference
         self.target_delay_is_settable = hasattr(self.cost_metric, "target_delay")
-        self._tools = _build_tools(self.target_delay_is_settable)
+        self.allow_done = os.environ.get("RTLSCOUT_ALLOW_DONE") == "1"
+        self._tools = _build_tools(self.target_delay_is_settable, allow_done=self.allow_done)
 
         if workdir is None:
             self.workdir = Path(tempfile.mkdtemp(prefix="rtl_agent_"))
@@ -276,11 +302,16 @@ class RTLAgent:
             elif tool_name == "ls":
                 return self._ls()
             elif tool_name == "read_file":
-                return self._read_file(arguments["filename"])
+                return self._read_file(arguments["filename"],
+                                       arguments.get("offset"), arguments.get("limit"))
             elif tool_name == "run_evaluation":
                 return self._run_evaluation(arguments.get("filename", ""),
                                             target_delay=arguments.get("target_delay"))
             elif tool_name == "done":
+                if not self.allow_done:
+                    return ("The done tool is not available — keep iterating "
+                            "until you run out of steps; your best passing "
+                            "design is kept automatically.")
                 return self._done(arguments.get("message", ""))
             else:
                 return f"Unknown tool: {tool_name}"
@@ -465,16 +496,37 @@ class RTLAgent:
             return "Working directory is empty"
         return "Files:\n" + "\n".join(sorted(files))
 
-    def _read_file(self, filename: str) -> str:
+    def _read_file(self, filename: str, offset: Optional[int] = None,
+                   limit: Optional[int] = None) -> str:
         filepath = self._safe_path(filename)
         if filepath is None:
             return "Error: Invalid filename"
         if not filepath.exists():
             return f"Error: File not found: {filename}"
         try:
-            return filepath.read_text()
+            content = filepath.read_text()
         except Exception as e:
             return f"Error reading file: {e}"
+        # Default read returns the whole file up to READ_FILE_DEFAULT_MAX_CHARS; offset/limit
+        # select a line range in full. Same rules for every file type — read_file self-manages
+        # length, so the generic result-truncation in the tool loop skips it entirely.
+        lines = content.splitlines(keepends=True)
+        n = len(lines)
+        if offset is None and limit is None:
+            if len(content) <= READ_FILE_DEFAULT_MAX_CHARS:
+                return content
+            head = content[:READ_FILE_DEFAULT_MAX_CHARS]
+            head = head[:head.rfind("\n") + 1] or head  # cut at a line boundary when possible
+            shown = max(1, head.count("\n"))
+            return head + f"\n... (showing lines 1-{shown} of {n}; use offset/limit for more)"
+        start = max(0, (offset or 1) - 1)  # 1-based -> 0-based
+        if start >= n:
+            return f"(file has {n} lines; offset {offset} is past end of file)"
+        end = n if limit is None else min(n, start + limit)
+        out = "".join(lines[start:end])
+        if start > 0 or end < n:
+            out += f"\n... (showing lines {start + 1}-{end} of {n}; use offset/limit for more)"
+        return out
 
     def _snapshot_best(self, eval_index, design_file=None) -> None:
         """Save a copy of the current design files as the best workspace."""
@@ -494,6 +546,7 @@ class RTLAgent:
         # Write a small metadata file
         meta = {
             "eval_index": eval_index,
+            "step_index": (self.best_eval or {}).get("step_index"),
             "best_cost": self.best_cost,
             "cost_metric": self.cost_metric.metric_name,
             "design_file": design_file,
@@ -535,12 +588,15 @@ class RTLAgent:
 
         if self._default_target_delay is not None:
             self.cost_metric.target_delay = target_delay if target_delay is not None else self._default_target_delay
+        _t0 = time.monotonic()
         result = evaluate(self.workspace, self.design_top_module,
                           cost_metric=self.cost_metric, language=self.language,
                           design_file=design_file or None,
                           run_cec=self.run_cec, cec_reference=self.cec_reference)
         eval_dict = result.to_dict()
+        eval_dict["duration_s"] = round(time.monotonic() - _t0, 1)
         eval_dict["eval_index"] = eval_index
+        eval_dict["step_index"] = getattr(self, "_current_step", None)
         eval_dict["design_file"] = design_file or None
         eval_dict["target_delay"] = target_delay
         if self._last_step_usage is not None:
@@ -595,6 +651,7 @@ class RTLAgent:
 
     def run(self, description: str, benchmark_name: str = "unknown") -> AgentResult:
         """Run the agent loop on a given design task."""
+        cost_metric_note = getattr(self.cost_metric, "cost_description", "")
         if self.language == "spirehdl":
             system_prompt = build_spirehdl_system_prompt(
                 description, self.cost_metric.metric_name,
@@ -606,6 +663,7 @@ class RTLAgent:
                 arith_autoconfig=self.arith_autoconfig,
                 dont_touch_main_arith=self.dont_touch_main_arith,
                 fsm_optimize=self.fsm_optimize,
+                cost_metric_note=cost_metric_note,
             )
         elif self.language == "amaranth":
             system_prompt = build_amaranth_system_prompt(
@@ -613,6 +671,7 @@ class RTLAgent:
                 self.system_prompt_extra,
                 target_delay_is_settable=self.target_delay_is_settable,
                 max_steps=self.max_steps,
+                cost_metric_note=cost_metric_note,
             )
         else:
             system_prompt = build_system_prompt(
@@ -620,6 +679,7 @@ class RTLAgent:
                 self.system_prompt_extra,
                 target_delay_is_settable=self.target_delay_is_settable,
                 max_steps=self.max_steps,
+                cost_metric_note=cost_metric_note,
             )
         self.messages = [{"role": "system", "content": system_prompt}]
         self.is_done = False
@@ -638,6 +698,7 @@ class RTLAgent:
         step = 0
         while not self.is_done and step < self.max_steps:
             step += 1
+            self._current_step = step
             try:
                 response = self.client.chat_completion(
                     messages=self.messages,
@@ -645,26 +706,23 @@ class RTLAgent:
                     tool_choice="auto",
                 )
             except Exception as e:
-                error_msg = f"API error on step {step}: {e}"
-                print(f"\n  ERROR: {error_msg}")
-                passed = self.best_eval is not None and self.best_eval.get("passed", False)
-                return AgentResult(
-                    benchmark_name=benchmark_name,
-                    model=self.model,
-                    passed=passed,
-                    best_cost=self.best_cost,
-                    cost_metric_name=self.cost_metric.metric_name,
-                    best_eval=self.best_eval,
-                    all_evals=self.all_evals,
-                    num_steps=step,
-                    messages=self.messages,
-                    token_usage=total_usage,
-                    error=error_msg,
-                    best_metrics=self.best_metrics,
-                )
+                # A transient API failure (truncated response body, provider
+                # blip) costs this step but must not end the run — the same
+                # request is re-issued on the next one.
+                print(f"\n  WARNING: API error on step {step}, continuing: {e}")
+                continue
 
             total_usage = total_usage + response.usage
             self._last_step_usage = response.usage
+
+            # Guard against degenerate responses carrying an unbounded
+            # tool_calls array (observed: 2,835 identical calls in one GLM
+            # response, executed for hours). Truncate BEFORE the message
+            # enters history so tool results stay consistent.
+            if response.tool_calls and len(response.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
+                print(f"\n  WARNING: {len(response.tool_calls)} tool calls in "
+                      f"one response; executing the first {MAX_TOOL_CALLS_PER_STEP}")
+                response.tool_calls = response.tool_calls[:MAX_TOOL_CALLS_PER_STEP]
 
             # Build message dict for history
             msg_dict: Dict[str, Any] = {
@@ -694,11 +752,12 @@ class RTLAgent:
                 if not self.is_done:
                     self.messages.append({
                         "role": "user",
-                        "content": f"[Step {step}/{self.max_steps}] Please use a tool. If you are done, call the done tool.",
+                        "content": f"[Step {step}/{self.max_steps}] Please use a tool. The run ends automatically at the step limit.",
                     })
                 continue
 
             # Execute tool calls
+            eval_done_this_step = False
             for tool_call in response.tool_calls:
                 tool_name = tool_call.name
                 try:
@@ -710,13 +769,26 @@ class RTLAgent:
                     f"{k}={repr(v)[:80]}" for k, v in arguments.items()
                 )
                 print(f"  [{step}] {tool_name}({_arg_str})")
-                result = self._execute_tool(tool_name, arguments)
-                # Truncate very long results to avoid context overflow,
-                # but skip truncation for .py file reads (context files).
-                skip_truncate = (
-                    tool_name == "read_file"
-                    and arguments.get("filename", "").endswith(".py")
-                )
+                # One evaluation per step: further run_evaluation calls in the
+                # same response are answered with a notice, not executed.
+                if tool_name == "run_evaluation" and eval_done_this_step:
+                    result = ("Only one evaluation is allowed per step; this "
+                              "call was not executed. Re-issue it in the next "
+                              "step.")
+                else:
+                    result = self._execute_tool(tool_name, arguments)
+                    if tool_name == "run_evaluation":
+                        eval_done_this_step = True
+                # Truncate very long results to avoid context overflow, but skip
+                # tools whose output is already length-managed internally:
+                #  - read_file: self-limits (default read capped at READ_FILE_DEFAULT_MAX_CHARS
+                #    with an explicit note; offset/limit reads any range in full), same rules
+                #    for every file type.
+                #  - run_evaluation: summary_str() already middle-elides each field
+                #    (sim output, worst timing path @ MAX_TIMING_PATH_CHARS, CEC),
+                #    so the generic 2000-char cap must not re-truncate it at the end
+                #    (that would clobber the middle-elided timing path).
+                skip_truncate = tool_name in ("read_file", "run_evaluation")
                 if not skip_truncate and len(result) > 2000:
                     result = result[:2000] + "\n... (truncated)"
                 print(f"    -> {result[:500]}")

@@ -9,23 +9,21 @@ fresh (exploration, with decaying probability).
 
 import json
 import math
+import os
 import random
 import shutil
 import tempfile
 import time
 import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from core.benchmarks import Benchmark, load_benchmark, load_benchmarks
-from core.cost import COST_METRICS, make_cost_metric
-from core.runner import (
-    DEFAULT_BENCHMARKS_ROOT,
-    parse_model_spec,
-    run_agent_on_benchmark,
-)
+from core.agent_backend import BackendConfig
+from core.benchmarks import Benchmark, RootsLike, load_benchmarks
+from core.cost import COST_METRICS
+from core.runner import default_benchmarks_roots
 
 
 # ── dataclasses ──────────────────────────────────────────────────────────────
@@ -214,7 +212,7 @@ def _prepare_extract_seed_dir(entry_dict: Dict[str, Any], extract_dir: Path,
 
     Returns the created directory, or None if the source file is missing.  When the
     entry's ``extracted_file`` lives in a subdir (extract_pareto --separate-dirs), sibling
-    files and dirs are carried along — especially ``.spirehdl_cache/`` and local .py deps,
+    files and dirs are carried along — especially ``.spire_cache/`` and local .py deps,
     so ``build_seed_context`` can then flow the cache into the agent workspace.
     """
     extracted_file = entry_dict.get("extracted_file", "")
@@ -280,11 +278,11 @@ def build_seed_context(benchmark: Benchmark, entry: EliteEntry) -> Path:
         for item in entry.design_dir.iterdir():
             if item.name in _SKIP_NAMES:
                 continue
-            # Whitelist `.spirehdl_cache/` so that spirehdl's content-addressed
+            # Whitelist `.spire_cache/` so that spirehdl's content-addressed
             # optimize cache (populated by the predecessor's @flowy_optimized /
             # @abc_optimized calls) flows to the seeded agent. Other dotfiles
             # (.git, .DS_Store, editor caches) remain skipped.
-            if item.name == ".spirehdl_cache" and item.is_dir():
+            if item.name == ".spire_cache" and item.is_dir():
                 shutil.copytree(item, temp_dir / item.name, dirs_exist_ok=True)
                 continue
             if item.name.startswith("."):
@@ -354,6 +352,7 @@ def _run_one_agent(task: Dict[str, Any], runs_root_str: str) -> Dict[str, Any]:
     from core.benchmarks import Benchmark, load_benchmark
     from core.cost import make_cost_metric
     from core.runner import parse_model_spec, run_agent_on_benchmark
+    from core.sandbox import make_agent_sandbox, make_judge_sandbox
 
     runs_root = Path(runs_root_str)
     run_index = task["run_index"]
@@ -371,12 +370,15 @@ def _run_one_agent(task: Dict[str, Any], runs_root_str: str) -> Dict[str, Any]:
     arith_autoconfig = task.get("arith_autoconfig", False)
     dont_touch_main_arith = task.get("dont_touch_main_arith", False)
     fsm_optimize = task.get("fsm_optimize", False)
-    run_cec = task.get("run_cec", True)
+    run_cec = not task.get("skip_cec", False)
     technology = task.get("technology", "asap7")
+    skip_netlist_sim = task.get("skip_netlist_sim", False)
+    cfg: BackendConfig = task.get("backend_cfg") or BackendConfig()
 
     provider, model = parse_model_spec(model_spec)
     cost_metric = make_cost_metric(cost_metric_name, target_delay=target_delay,
-                                   technology=technology)
+                                   technology=technology,
+                                   run_netlist_sim=not skip_netlist_sim)
     bench = load_benchmark(benchmark_root)
 
     # Augment context dir with seed files if provided
@@ -394,6 +396,10 @@ def _run_one_agent(task: Dict[str, Any], runs_root_str: str) -> Dict[str, Any]:
 
     run_dir = runs_root / f"run_{run_index:03d}"
     run_dir.mkdir(parents=True, exist_ok=True)
+
+    # Orchestrated mode: the agent runs in its own fresh container (mounts run_dir).
+    agent_sandbox = make_agent_sandbox(cfg.deploy_mode, session_id=cfg.session_id,
+                                       work_root=run_dir, run_index=run_index)
 
     start = time.time()
     try:
@@ -413,6 +419,8 @@ def _run_one_agent(task: Dict[str, Any], runs_root_str: str) -> Dict[str, Any]:
             dont_touch_main_arith=dont_touch_main_arith,
             fsm_optimize=fsm_optimize,
             run_cec=run_cec,
+            backend_cfg=cfg,
+            agent_sandbox=agent_sandbox,
         )
         result_dict = result.to_dict()
         result_dict["status"] = "ok"
@@ -442,6 +450,18 @@ def _run_one_agent(task: Dict[str, Any], runs_root_str: str) -> Dict[str, Any]:
             result_dict["workdir"] = str(candidates[0].parent)
         else:
             result_dict["workdir"] = str(run_dir)
+
+    # Authoritative re-evaluation (handover §4.4/§5.3): the judge re-scores the candidate
+    # set against the benchmark's own inputs and its numbers replace the agent's for
+    # pool/Pareto selection.
+    if cfg.wants_reeval and result_dict.get("status") == "ok" and result_dict.get("workdir"):
+        from core.reeval import adopt_authoritative_result
+        judge_sandbox = make_judge_sandbox(cfg.deploy_mode, session_id=cfg.session_id,
+                                           work_root=Path(result_dict["workdir"]),
+                                           run_index=run_index)
+        adopt_authoritative_result(result_dict, bench, judge_sandbox, cost_metric=cost_metric,
+                                   language=language, run_cec=run_cec,
+                                   run_label=f"run_{run_index:03d}")
 
     tag = f"run_{run_index:03d}"
     cost = result_dict.get("best_cost", "N/A")
@@ -475,7 +495,7 @@ def run_multirun(
     target_delay: float = 500.0,
     technology: str = "asap7",
     language: str = "verilog",
-    benchmarks_root: Path = DEFAULT_BENCHMARKS_ROOT,
+    benchmarks_root: Optional[RootsLike] = None,
     runs_root: Optional[Path] = None,
     seed_from: Optional[str] = None,
     flowy_optimize: bool = False,
@@ -483,9 +503,18 @@ def run_multirun(
     arith_autoconfig: bool = False,
     dont_touch_main_arith: bool = False,
     fsm_optimize: bool = False,
-    run_cec: bool = True,
+    skip_cec: bool = False,
+    skip_netlist_sim: bool = False,
+    backend_cfg: Optional[BackendConfig] = None,
 ) -> Dict[str, Any]:
-    """Run the async elite-pool multi-run optimization."""
+    """Run the async elite-pool multi-run optimization.
+
+    ``backend_cfg`` (``core.agent_backend.BackendConfig``) selects the per-run agent
+    backend and carries its knobs (deploy mode, re-eval, wall clock, design-DB layer);
+    the default (None) is the plain in-process react backend. A fresh ``session_id`` is
+    stamped per campaign, used to label + sweep this campaign's orchestrated containers.
+    """
+    import uuid
     from datetime import datetime
 
     if runs_root is None:
@@ -493,7 +522,31 @@ def run_multirun(
         runs_root = Path("runs") / f"multirun_{ts}"
     runs_root.mkdir(parents=True, exist_ok=True)
 
+    cfg = backend_cfg or BackendConfig()
+
+    # Campaign design DB: with the skills layer on, all runs share one library by default —
+    # run N starts with everything runs 1..N-1 verified (and an elite seed's @from_design_db
+    # decorators re-splice against the populated library instead of an empty one). Concurrent
+    # fills are safe (derived per-slot index, atomic admits). Precedence: an explicit
+    # design_db_path beats $SPIREHDL_DB_PATH beats this campaign default — so a persistent
+    # cross-campaign library set via the env var is respected.
+    design_db_path = cfg.design_db_path
+    if cfg.design_db_skills and design_db_path is None and not os.environ.get("SPIREHDL_DB_PATH"):
+        design_db_path = runs_root / "design_db"
+    if cfg.design_db_skills and design_db_path is not None:
+        design_db_path.mkdir(parents=True, exist_ok=True)
+
+    # Stamp the campaign copy: resolved DB root + this campaign's session_id (labels + scopes
+    # its orchestrated containers). replace() re-runs validation (orchestrated ⇒ opencode).
+    cfg = replace(cfg, design_db_path=design_db_path, session_id=uuid.uuid4().hex)
+    if cfg.deploy_mode == "orchestrated":
+        print(f"[ORCHESTRATED] session={cfg.session_id}  agent+judge containers carry "
+              f"rtlscout.session={cfg.session_id}; clean up with: python rtlscout_cli.py "
+              f"cleanup --session {cfg.session_id}", flush=True)
+
     # Load benchmark
+    if benchmarks_root is None:
+        benchmarks_root = default_benchmarks_roots()
     benchmarks = load_benchmarks(benchmarks_root, [benchmark_name])
     if not benchmarks:
         raise ValueError(f"Benchmark not found: {benchmark_name}")
@@ -572,7 +625,10 @@ def run_multirun(
         "arith_autoconfig": arith_autoconfig,
         "dont_touch_main_arith": dont_touch_main_arith,
         "fsm_optimize": fsm_optimize,
-        "run_cec": run_cec,
+        "skip_cec": skip_cec,
+        "skip_netlist_sim": skip_netlist_sim,
+        "design_db_skills": cfg.design_db_skills,
+        "design_db_path": str(cfg.design_db_path) if cfg.design_db_path else None,
     }
     (runs_root / "config.json").write_text(json.dumps(config, indent=2))
 
@@ -634,7 +690,9 @@ def run_multirun(
             "arith_autoconfig": arith_autoconfig,
             "dont_touch_main_arith": dont_touch_main_arith,
             "fsm_optimize": fsm_optimize,
-            "run_cec": run_cec,
+            "skip_cec": skip_cec,
+        "skip_netlist_sim": skip_netlist_sim,
+            "backend_cfg": cfg,
         }
 
     with ProcessPoolExecutor(max_workers=max_concurrent) as executor:

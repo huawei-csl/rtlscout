@@ -1,10 +1,10 @@
 # `dr_rtl_spirehdl` benchmarks
 
-SpireHDL mirror of `benchmarks/dr_rtl/` for **5 of the largest portable
+Spire mirror of `benchmarks/dr_rtl/` for **5 of the largest portable
 designs + 1 anti-pattern design + a warmup** (7 of 20 total). Each
 `<case>/` mirrors its `benchmarks/dr_rtl/<case>/` sibling, with
 `context/starting_point.v` replaced by `context/starting_point.py` (a
-SpireHDL script that emits the same `design.v`).
+Spire script that emits the same `design.v`).
 
 The 3 ARM/Z80 CPUs (`tv80`, `arm_cpu1`, `arm_cpu2`) are explicitly out
 of scope as multi-day full-instruction-decoder ports. The remaining 10
@@ -145,7 +145,7 @@ The single most common bug encountered while porting was `cat` ordering
 - **Verilog `{a, b}`**: `a` at MSB position, `b` at LSB position.
   In `wire [W-1:0] x = {a, b}`: `x[W-1:N] = a`, `x[N-1:0] = b` where
   `N` is the width of `b`.
-- **SpireHDL `cat(a, b)`**: `a` at LSB position, `b` at MSB position.
+- **Spire `cat(a, b)`**: `a` at LSB position, `b` at MSB position.
   In a `cat(a, b)` of widths `(Wa, Wb)`: `result[0:Wa] = a`,
   `result[Wa:Wa+Wb] = b`.
 
@@ -227,7 +227,7 @@ benchmarks/dr_rtl_spirehdl/<case>/
   tb.sv                             # BIT-IDENTICAL copy from benchmarks/dr_rtl/<case>/   ← HARD INVARIANT
   vectors.dat                       # BIT-IDENTICAL copy from benchmarks/dr_rtl/<case>/   ← HARD INVARIANT
   context/
-    starting_point.py               # hand-written SpireHDL — done for all 7 ported cases
+    starting_point.py               # hand-written Spire — done for all 7 ported cases
   _debug/                            # debug artifacts (DEBUGGING.md, traces, helpers).
                                      # NB: any path containing a `_*` segment is skipped
                                      # by core/benchmarks.py and core/runner.py — these
@@ -247,18 +247,17 @@ Once a `<case>/context/starting_point.py` is written, smoke-test it via:
 ~/pyenv_eda/bin/python run_eval.py \
     benchmarks/dr_rtl_spirehdl/<case>/context/starting_point.py \
     --benchmark benchmarks/dr_rtl_spirehdl/<case> \
-    --language spirehdl --cost-metric yosys_cells \
-    --workdir /tmp/dr_rtl_spirehdl_<case>_smoke
+    --language spirehdl --cost-metric yosys_cells
 ```
 
 Expected: `Correctness: PASS, 2000/2000` and finite `yosys_cells`.
 
-**Important gotcha** (per `benchmarks/turbo_rtl/README.md:89-103`): if
-you omit `--workdir`, `run_eval.py` writes `obj_dir/`, `design.v`,
-`tb.sv`, `vectors.dat` into the benchmark's own `context/` — these then
-get picked up by future runs and (worse) by `core/runner.py`'s
-context-copy step, leaking into every future agent workspace. Always
-use `--workdir /tmp/...`.
+`run_eval.py` sandboxes by default (throwaway temp copy of the design's
+folder, deleted afterwards), so `context/` stays pristine — the old
+"always pass `--workdir /tmp/...`" workaround is no longer needed. If you
+want the emitted `design.v` afterwards (e.g. for the dual-instantiation
+probe), run the starting point directly (`python starting_point.py` in a
+scratch dir) or pass `--in-place` from a scratch copy.
 
 ## Nangate45 PPA comparison (verilog vs spirehdl)
 
@@ -496,9 +495,9 @@ Dr.RTL) deviates from it. Reading downwards:
 
 ### Memory primitive: array storage for yosys memory inference
 
-Router's FIFO storage uses spirehdl's `MemoryPrimitive`
-(`from spirehdl.primitives import MemoryPrimitive`), instantiated as
-`MemoryPrimitive(UInt(9), depth=16, with_reset_arm=True).make_internal()`.
+Router's FIFO storage uses Spire's `MemoryPrimitive`
+(`from spire.primitives import MemoryPrimitive`), instantiated as
+`MemoryPrimitive(UInt(9), depth=16, with_reset_arm=True)`.
 The verilog router declares
 each FIFO as `reg [8:0] fifo[0:15];` — a memory array yosys's `memory`
 pass (`memory_dff`, `memory_share`, `memory_bmux2rom`) recognises and
@@ -521,7 +520,7 @@ its ports as `Signal` attributes wired with `<<=`:
   becomes a clocked Register that captures `name[read_addr]` on the edge
   (defaults to always-read).
 
-See [`deps/spire-hdl/README_memories.md`](../../deps/spire-hdl/README_memories.md)
+See [`deps/spire-hdl/docs/README_memories.md`](../../deps/spire-hdl/docs/README_memories.md)
 for the full API reference and a FIFO Component example.
 
 Router 4-way comparison (`area_delay_product` at `target_delay=100ps`,
@@ -757,8 +756,8 @@ for bit in range(sel.typ.width):  # log2(N) layers
 return leaves[0]
 ```
 
-**New spirehdl pass: `apply_mux_tree_balance`.** We added this rewrite
-to `deps/spire-hdl/src/spirehdl/spirehdl_simplify.py` as a separate
+**New Spire pass: `apply_mux_tree_balance`.** We added this rewrite
+to `deps/spire-hdl/src/spire/simplify.py` as a separate
 optimisation pass that automatically detects the cascade pattern and
 rewrites it as a balanced bit-tree. Enable it via:
 
