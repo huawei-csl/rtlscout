@@ -248,8 +248,8 @@ agent run itself.
 ## Implementation map
 
 - Candidate DB, agent launch, singular `submit_candidate()` boundary, and batch submission:
-  `core/design_db_slot_run.py`
-- Unified `fill_slot` report: `core/design_db_fill.py`
-- Local and Docker sandboxes: `core/sandbox.py`
+  `rtlscout/design_db_slot_run.py`
+- Unified `fill_slot` report: `rtlscout/design_db_fill.py`
+- Local and Docker sandboxes: `rtlscout/sandbox.py`
 - CLI selection: `rtlscout_cli.py`
 - Boundary tests: `tests/test_design_db_slot_run.py`, `tests/test_local_sandbox.py`

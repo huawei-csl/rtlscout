@@ -2,7 +2,7 @@
 """rtlscout management CLI — orphan sweep / cleanup for orchestrated-mode containers
 (handover doc §5.5, layer 3).
 
-This is plain CLI (only depends on the `docker` binary + core.containers), so it works
+This is plain CLI (only depends on the `docker` binary + rtlscout.containers), so it works
 even after the harness/SDK process is gone — e.g. to clear running orphans left by a
 SIGKILLed harness:
 
@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 import sys
 
-from core.containers import LABEL_SESSION, cleanup, list_managed
+from rtlscout.containers import LABEL_SESSION, cleanup, list_managed
 
 
 def main(argv=None) -> int:
@@ -84,7 +84,7 @@ def main(argv=None) -> int:
 
     if args.cmd == "fill-slot":
         from spire.design_db import DesignDB, DesignDBError
-        from core.design_db_fill import fill_slot
+        from rtlscout.design_db_fill import fill_slot
         flow = args.flow or ("direct" if args.agent_backend == "opencode" else "eval")
         try:
             if args.agent_backend == "react" and flow == "direct":
@@ -112,7 +112,7 @@ def main(argv=None) -> int:
         return 0 if report.ok else 1
 
     if args.cmd == "db-score":
-        from core.design_db_score import score_designs
+        from rtlscout.design_db_score import score_designs
         report = score_designs(args.slot, db=args.db, technology=args.technology,
                                target_delay=args.target_delay, run_netlist_sim=args.netlist_sim,
                                force=args.force, max_designs=args.max_designs,

@@ -23,8 +23,8 @@ from typing import Any, Dict, List, Optional
 from spire.design_db import DesignDB, DesignDBError, insert_design
 from spire.design_db.verify import VerificationError
 
-from core.design_db_skills import provision_design_db_skills
-from core.opencode_backend import (NUDGE_MIN_REMAINING_S, SUMMARY_TURN_TIMEOUT_S, _PROVIDER_ENV,
+from rtlscout.design_db_skills import provision_design_db_skills
+from rtlscout.opencode_backend import (NUDGE_MIN_REMAINING_S, SUMMARY_TURN_TIMEOUT_S, _PROVIDER_ENV,
                                    _extract_session_id, _permissions, _preserve_session_store,
                                    write_remaining_time_wrapper)
 
@@ -292,8 +292,8 @@ def _judge_insert(judge: JudgeContext, spec_key: str, staged: Path, proof: Optio
     per candidate, so agent-authored design.py never executes in the host process and cannot
     contaminate the process judging the next candidate. Contract: rc 0 + result JSON on stdout;
     rc 2 + `REJECTED (...)` on stderr for gate failures."""
-    from core.agent_backend import RunLimits
-    from core.sandbox import SandboxSpec
+    from rtlscout.agent_backend import RunLimits
+    from rtlscout.sandbox import SandboxSpec
     argv = ["spire", "db", "insert", str(staged), "--slot", spec_key,
             "--source", provenance, "--db", str(Path(target_db.root).resolve())]
     if proof is not None:
@@ -405,8 +405,8 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     `agent_cpus` / `agent_memory` set the Docker quota of the agent container and of the judge containers that
     re-run the gate at promotion (orchestrated mode; defaults 4 / 8g); the enforced envelope is written into the
     agent's AGENTS.md and the run report."""
-    from core.agent_backend import RunLimits
-    from core.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox, make_judge_sandbox
+    from rtlscout.agent_backend import RunLimits
+    from rtlscout.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox, make_judge_sandbox
 
     d = DesignDB.open(db)
     info = _slot_info(d, spec_key)
@@ -530,8 +530,8 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
 
 def _export_session(sandbox, workspace: Path, env: Dict[str, str], opencode_bin: str, sid: str, dest: Path) -> bool:
     """`opencode export` of the whole session (prompts + responses) into `dest`; best effort, two attempts."""
-    from core.agent_backend import RunLimits
-    from core.sandbox import SandboxSpec
+    from rtlscout.agent_backend import RunLimits
+    from rtlscout.sandbox import SandboxSpec
     tmp = workspace / f"_export_{sid}.json"                    # a file, not a pipe: opencode's stdout truncates
     for attempt in (1, 2):
         try:

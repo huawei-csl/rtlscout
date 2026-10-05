@@ -71,7 +71,7 @@ sys.exit(0)
 
 @requires_lean
 def test_provisioning_is_slot_first(lean_slot, tmp_path):
-    from core.design_db_slot_run import _slot_info, render_slot_agents_md
+    from rtlscout.design_db_slot_run import _slot_info, render_slot_agents_md
     from spire.design_db import DesignDB
     d = DesignDB.open(lean_slot["db"]); info = _slot_info(d, lean_slot["key"])
     md = render_slot_agents_md(info, lean_slot["key"], source="agent:rtl-slot", db_root=Path(d.root))
@@ -86,7 +86,7 @@ def test_provisioning_is_slot_first(lean_slot, tmp_path):
 
 @requires_lean
 def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
-    from core.design_db_slot_run import run_slot_agent
+    from rtlscout.design_db_slot_run import run_slot_agent
     from spire.design_db import DesignDB
     fake = _fake_opencode(tmp_path)
     venv_bin = Path(sys.executable).parent
@@ -106,7 +106,7 @@ def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
 
 def test_promotion_rejects_candidate_without_source(tmp_path):
     """Even hand-written shadow-DB entries cannot place anything in the real DB."""
-    from core.design_db_slot_run import _copy_slot_db, submit_new_candidates
+    from rtlscout.design_db_slot_run import _copy_slot_db, submit_new_candidates
     from spire.design_db import DesignDB
     key = "a" * 64
     real = DesignDB(tmp_path / "real")
@@ -126,7 +126,7 @@ def test_promotion_rejects_candidate_without_source(tmp_path):
 
 def test_promotion_uses_design_source_not_shadow_artifacts(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    import core.design_db_slot_run as slot_run
+    import rtlscout.design_db_slot_run as slot_run
     from spire.design_db import DesignDB
     key = "b" * 64
     shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
@@ -168,7 +168,7 @@ def test_promotion_stages_local_module_closure(tmp_path, monkeypatch):
     (the loader resolves sibling imports from the design's directory) — regression for six
     `ModuleNotFoundError: csa` promotion failures whose closures sat unused in `source/`."""
     from types import SimpleNamespace
-    import core.design_db_slot_run as slot_run
+    import rtlscout.design_db_slot_run as slot_run
     key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
     staged = {}
 
@@ -187,8 +187,8 @@ def test_promotion_via_judge_container_uses_spire_cli(tmp_path):
     """With a containerized judge, the gate runs as `spire db insert` inside the container —
     provenance forced, staging under the mounted stage root, verdicts parsed from the CLI contract
     (rc 0 + JSON | rc 2 + REJECTED on stderr)."""
-    import core.design_db_slot_run as slot_run
-    from core.sandbox import CommandResult
+    import rtlscout.design_db_slot_run as slot_run
+    from rtlscout.sandbox import CommandResult
     from spire.design_db.verify import VerificationError
     key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
     calls = []
@@ -229,7 +229,7 @@ def test_promotion_submits_verilog_source_when_entry_is_verilog(tmp_path, monkey
     """The gate accepts pure-Verilog submissions; for those, design.v IS the source (there is no
     python_source in provenance) and promotion must re-gate it rather than demand a design.py."""
     from types import SimpleNamespace
-    import core.design_db_slot_run as slot_run
+    import rtlscout.design_db_slot_run as slot_run
     from spire.design_db import DesignDB
     key = "e" * 64
     shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
@@ -246,7 +246,7 @@ def test_promotion_submits_verilog_source_when_entry_is_verilog(tmp_path, monkey
 
 def test_promotion_rejects_shadowing_helper(tmp_path, monkeypatch):
     """A closure module named like an installed/stdlib module could hijack the gate's imports."""
-    import core.design_db_slot_run as slot_run
+    import rtlscout.design_db_slot_run as slot_run
     from spire.design_db import DesignDBError
     key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "json.py", "raise SystemExit\n")
     monkeypatch.setattr(slot_run, "insert_design", lambda *a, **k: (_ for _ in ()).throw(AssertionError("gate reached")))
@@ -258,7 +258,7 @@ def test_promotion_rejects_shadowing_helper(tmp_path, monkeypatch):
 @pytest.mark.parametrize("created", [(1, 2), (1, 1)])
 def test_submission_orders_by_creation_and_retries_ties(monkeypatch, created):
     from types import SimpleNamespace
-    import core.design_db_slot_run as slot_run
+    import rtlscout.design_db_slot_run as slot_run
 
     dependent, base = "agent:a-dependent", "agent:z-base"
 
@@ -291,9 +291,9 @@ def test_submission_orders_by_creation_and_retries_ties(monkeypatch, created):
 
 
 def test_direct_orchestrated_mode_exposes_only_candidate_db(tmp_path, monkeypatch):
-    import core.sandbox as sandbox_module
-    from core.design_db_slot_run import run_slot_agent
-    from core.sandbox import CommandResult
+    import rtlscout.sandbox as sandbox_module
+    from rtlscout.design_db_slot_run import run_slot_agent
+    from rtlscout.sandbox import CommandResult
     from spire.design_db import DesignDB
     key = "c" * 64
     real = DesignDB(tmp_path / "real")
@@ -344,7 +344,7 @@ def test_fill_slot_flow_validation(capsys):
 @requires_lean
 def test_fill_slot_direct_maps_to_fill_report(lean_slot, tmp_path):
     """Direct flow returns the unified FillReport with trusted promotion verdicts."""
-    from core.design_db_fill import fill_slot
+    from rtlscout.design_db_fill import fill_slot
     fake = _fake_opencode(tmp_path)
     os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}"
     rep = fill_slot(lean_slot["key"], model="openrouter:fake/model", db=lean_slot["db"], backend="opencode", flow="direct",
@@ -356,9 +356,9 @@ def test_fill_slot_direct_maps_to_fill_report(lean_slot, tmp_path):
 def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch):
     """An agent that hands back early is continued in the same session until the deadline (here: the round cap);
     then a summary turn and a session export run outside the budget, and the report carries the accounting."""
-    import core.design_db_slot_run as slot_run
-    import core.sandbox as sandbox_module
-    from core.sandbox import CommandResult
+    import rtlscout.design_db_slot_run as slot_run
+    import rtlscout.sandbox as sandbox_module
+    from rtlscout.sandbox import CommandResult
     from spire.design_db import DesignDB
     key = "d" * 64
     real = DesignDB(tmp_path / "real")

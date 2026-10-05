@@ -8,8 +8,8 @@ import time
 
 import pytest
 
-from core.agent_backend import RunLimits
-from core.sandbox import LocalSandbox, SandboxSpec
+from rtlscout.agent_backend import RunLimits
+from rtlscout.sandbox import LocalSandbox, SandboxSpec
 
 # The straggler: detached stdio (does not hold our stdout/stderr pipes, like an opencode tool
 # subprocess), shrugs off SIGTERM, and writes its marker only after run_command's deadline.
@@ -35,7 +35,7 @@ def test_normal_exit_reaps_stragglers_too(tmp_path):
 
 def test_interrupt_still_kills_process_group(tmp_path, monkeypatch):
     """Cleanup is a finally invariant, not limited to normal/timeout returns."""
-    import core.sandbox as sandbox_module
+    import rtlscout.sandbox as sandbox_module
     killed = []
 
     class InterruptedProcess:
