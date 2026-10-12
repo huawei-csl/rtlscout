@@ -53,12 +53,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 FROM builder-base AS build-openroad
 ARG ORFS_REPO
 ARG NPROC
-RUN git clone --depth 1 "${ORFS_REPO}" /build/ORFS
+# ORFS pinned to the commit the published image was built from (2026-06-04; its OpenROAD submodule is
+# 49bd051a1, which `openroad -version` reports as 26Q2-1846-g49bd051a10). Later ORFS builds OpenROAD with Bazel and
+# would change the STA results every delay number rests on.
+ARG ORFS_COMMIT=dd16357d8e468bf10bbcaad074f42067030ff483
+RUN git clone -q --depth 1 "${ORFS_REPO}" /build/ORFS \
+ && cd /build/ORFS \
+ && git fetch -q --depth 1 origin "${ORFS_COMMIT}" \
+ && git checkout -q --detach FETCH_HEAD
 WORKDIR /build/ORFS
-# Fetch exactly that commit into the shallow clone and check it out
-# RUN git fetch --no-tags --depth 1 origin 9c88e25970729dcaf7af59ffd7c98c168c5a2c71 \
-#  && git checkout --detach 9c88e25970729dcaf7af59ffd7c98c168c5a2c71 \
-#  && git submodule update --init --recursive --depth 1
 RUN set -eu; \
   tmpdir="$(mktemp -d)"; trap 'rm -rf "$tmpdir"' EXIT; \
   { \
@@ -108,8 +111,13 @@ RUN git clone --depth 1 --branch "${YOSYS_VER}" https://github.com/YosysHQ/yosys
  && mkdir -p /staged/usr/local \
  && cp -a /usr/local/. /staged/usr/local/ \
  && rm -rf /build/yosys
-RUN git clone --recursive --depth 1 https://github.com/povik/yosys-slang /build/yosys-slang \
+# yosys-slang pinned to its last commit before this recipe was first built (2026-06-03): its later history needs
+# a newer Yosys API than v0.55.
+RUN git init -q /build/yosys-slang \
  && cd /build/yosys-slang \
+ && git fetch -q --depth 1 https://github.com/povik/yosys-slang 73329092eae7ccbf691ce206b256b4923437ddfe \
+ && git checkout -q FETCH_HEAD \
+ && git submodule update -q --init --recursive --depth 1 \
  && cmake -S . -B build \
       -DYOSYS_CONFIG=/usr/local/bin/yosys-config \
       -DCMAKE_BUILD_TYPE=Release \
@@ -149,7 +157,7 @@ FROM builder-base AS build-pulp
 ARG NPROC
 RUN set -eux; \
   curl --proto '=https' --tlsv1.2 -sSf https://pulp-platform.github.io/bender/init | bash; \
-  for cand in /bender /root/.local/bin/bender /usr/local/bin/bender ./bender; do \
+  for cand in /bender /root/.cargo/bin/bender /root/.local/bin/bender /usr/local/bin/bender ./bender; do \
     if [ -f "$cand" ]; then \
       install -m 0755 "$cand" /usr/local/bin/bender; \
       break; \
@@ -188,7 +196,12 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no
 ########## Builder: ASAP7 (models) ##########
 FROM builder-base AS build-asap7
 ARG ASAP7_REPO
-RUN git clone --depth 1 "${ASAP7_REPO}" /out/asap7sc7p5t_28
+# pinned to the last upstream commit before the published image was built (2026-04-11)
+ARG ASAP7_COMMIT=875fd1eee58741378d875d9b81c95526a9b8c47c
+RUN git clone -q --depth 1 "${ASAP7_REPO}" /out/asap7sc7p5t_28 \
+ && cd /out/asap7sc7p5t_28 \
+ && git fetch -q --depth 1 origin "${ASAP7_COMMIT}" \
+ && git checkout -q --detach FETCH_HEAD
 
 ########## Final stage (SLIM) ##########
 # Slim variant of Dockerfile. Same builder stages, but the final image is FROM the CLEAN builder-base
