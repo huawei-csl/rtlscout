@@ -27,6 +27,10 @@ from spire.design_db.lean.structured import (IRComposite, Fold, Scan,
 - **`IRComposite(nested lists of 1-bit Exprs)`** — a nested array that stays a node in the graph. Index it
   numpy-style: `arr[k]`, `arr[:, j]`, `arr[a:b]`, `arr[k][j]` give `NDSlice` nodes. An out-of-range `int`
   yields the default (`[]` or a 0 bit) — exactly Lean's `getD … default`, so ragged arrays agree.
+  Leaves may also be words of one common width `k` (Lean `List (BitVec k)`, packed with `packW`), and a Spire
+  `Array` can be passed directly: `IRComposite(arr)`. In a step, words are combined with `add(x, y, UInt(w))` /
+  `sub` / `mul` (the outermost with its result type, `SInt(w)` for signed); Lean gets `addUU w ...` (see Spire
+  `docs/README_structured_ir.md`).
 - **`step(acc, k)`** — straight-line, composed **only** of the list combinators `head` / `tail` / `cons` /
   `apply_at` / `take` / `drop` / `append` / `zip_with` and the bit ops `^ & | ~`. Any data-dependent branch
   must live inside those combinators, never in your code (that is what makes the step traceable without
