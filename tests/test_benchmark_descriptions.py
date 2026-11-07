@@ -17,7 +17,7 @@ CONTEXT_FILE = re.compile(r"context/[A-Za-z0-9_.-]+\.(?:py|sv|v)\b")
 def _descriptions():
     for root in ROOTS:
         if root.is_dir():
-            yield from sorted(root.rglob("description.txt"))
+            yield from sorted(f for n in ("description.txt", "description.md") for f in root.rglob(n))
 
 
 def test_descriptions_cite_context_files_by_bare_name():
@@ -36,3 +36,17 @@ def test_provisioning_copies_context_flat(tmp_path):
     ws, _ = provision_workspace(bench, tmp_path, language="spirehdl", run_cec=False)
     assert (ws / "starting_point.py").exists()
     assert not (ws / "context").exists()
+
+
+def test_description_md_fallback(tmp_path):
+    """description.md is read when there is no description.txt; description.txt wins when both exist."""
+    from rtlscout.benchmarks import discover_benchmarks, load_benchmark
+    bench = tmp_path / "md_bench"
+    bench.mkdir()
+    (bench / "metadata.json").write_text('{"name": "md_bench", "module_name": "top"}')
+    (bench / "tb.sv").write_text("module tb; endmodule\n")
+    (bench / "description.md").write_text("# Task\n\nfrom md\n")
+    assert discover_benchmarks(tmp_path) == [bench]
+    assert load_benchmark(bench).description == "# Task\n\nfrom md"
+    (bench / "description.txt").write_text("from txt\n")
+    assert load_benchmark(bench).description == "from txt"
