@@ -24,7 +24,7 @@ _REPO_ROOT = paths.workspace_root()
 
 SKILL_NAMES = ("design-db-inspect", "design-db-insert", "design-db-eval",
                "design-db-dv-prep", "design-db-dispatch", "design-db-score",
-               "design-db-lean-proof", "design-db-lean-spec", "design-db-structured-fold",
+               "design-db-lean-proof", "design-db-contract-proof", "design-db-lean-spec", "design-db-structured-fold",
                "design-db-algebraic-rewrite", "design-db-prefix-adder", "design-db-fp-multiplier",
                "design-db-booth-heap")
 
@@ -132,6 +132,8 @@ the `rtl-subcircuit` subagent via the task tool), `design-db-dv-prep` (unverifie
 slots), `design-db-insert` / `design-db-eval` (submit / check candidates yourself, spire-first),
 `design-db-score` (technology PPA, on demand), `design-db-lean-proof` / `design-db-lean-spec`
 (Lean-gated slots: every insert carries a kernel-checked proof; layers make proofs easier),
+`design-db-contract-proof` (contract slots: the statement is the task from `Spec.lean`, not equality with the golden;
+reuse `GoldenCircuitProof`, transfer it for a design with the golden's schedule),
 `design-db-structured-fold` (author a fold-shaped design so its Lean model keeps the fold; prove one step,
 lift it — no whole-design SAT), `design-db-algebraic-rewrite` (Karatsuba/Toom-Cook/shared-product rewrites:
 unfold the circuit to Nat, prove the identity once, `omega`), `design-db-prefix-adder` (carry chains and
