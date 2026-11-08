@@ -19,7 +19,7 @@ the gate checks the final theorem, not the method.
 1. **Author with ordinary Spire arithmetic** (`*`, `+`, `-`, constant `<<`, slices). Let widths grow so no
    intermediate wraps (`+` gives `max+1`, `*` gives `wa+wb`, constant `<<` widens); truncate only at the output.
    Simulate exhaustively first — a wrong design has no proof.
-2. `spire db verify work/design.py --slot <slot> --workspace work/ws` (exit 2 on purpose) and **read**
+2. `spire db verify work/<your_design>.py --slot <slot> --workspace work/ws` (exit 2 on purpose) and **read**
    `D<hash>_Circuit.lean`: `mulUU`/`addUU`/`subUU`/`shl`/`resizeU`/`extractLsb'` at concrete widths.
 3. **Unfold to Nat in one step** with the `SpireNat` toolkit — its lemmas strip the operand width-fits under
    bounds `omega` discharges from the operands' own widths:

@@ -1,6 +1,6 @@
 ---
 name: design-db-contract-proof
-description: Proofs for contract slots, the Lean-gated slots whose statement is the task itself (`Spec.Correct` from the slot's `Spec.lean`, e.g. with a declared `WORST_CYCLES`), not equality with the golden. Read the contract, reuse `GoldenCircuitProof`, declare the statement's constants in `design.py`. Two routes - same cycle behaviour as the golden (transfer through a simulation relation, code included) or a new schedule (adapt the golden proof's invariant and progress measure).
+description: Proofs for contract slots, the Lean-gated slots whose statement is the task itself (`Spec.Correct` from the slot's `Spec.lean`, e.g. with a declared `WORST_CYCLES`), not equality with the golden. Read the contract, reuse `GoldenCircuitProof`, declare the statement's constants in your design file. Two routes - same cycle behaviour as the golden (transfer through a simulation relation, code included) or a new schedule (adapt the golden proof's invariant and progress measure).
 ---
 
 # Prove a design against a contract slot
@@ -21,11 +21,12 @@ is different.
 - `Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit`: the task plus a clause about register
   upsets; the gate generates `stateBits` and `flipBit` with your circuit, so you cannot choose which bits flip.
 
-`<Circuit>` is your `D<hash>_Circuit`. Every other `<NAME>` is a constant you declare in `design.py` as a
+`<Circuit>` is your `D<hash>_Circuit`. Every other `<NAME>` is a constant you declare in your design file as a
 module-level non-negative integer (`WORST_CYCLES = 1000`). The gate reads it, writes its value into the statement and
 records it with the design. A bound is a claim: too small and it cannot be proved; too large and it costs you, since
 in a slot ranked by `warp` it is the cycle count of your cost. The same netlist with another bound is another design.
-`spire db verify work/design.py --slot <slot> --workspace work/ws` prints the filled statement and the file to write.
+`spire db verify work/<your_design>.py --slot <slot> --workspace work/ws` prints the filled statement and the file
+to write.
 
 ## Check the design on the testbench before the proof
 

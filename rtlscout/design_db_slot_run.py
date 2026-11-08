@@ -135,7 +135,7 @@ def render_slot_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, d
 
 Load the `design-db-lean-proof` skill before your first submission. In short:
 
-1. `spire db verify <workdir>/design.py --slot {slot_ref} --workspace <workdir>/ws` — with no
+1. `spire db verify <workdir>/<your_design>.py --slot {slot_ref} --workspace <workdir>/ws` — with no
    proof yet this exits 2 on purpose: it writes the Lean workspace (frozen `Spec.lean`,
    `Interface.lean`, `GoldenCircuit.lean`, the spec layers, every admitted design's modules, and
    your `D<hash>_Circuit.lean`) and names the proof file to write.
@@ -146,7 +146,8 @@ Load the `design-db-lean-proof` skill before your first submission. In short:
    design for small bitwise/control logic. Sequential slot: a simulation relation and
    `Machine.trace_eq_of_rel`. Available spec layers: {layers}.
 3. `cd <workdir>/ws && lake build` until it passes; read Lean's first error each time.
-4. `spire db insert <workdir>/design.py --slot {slot_ref} --proof <workdir>/ws/D<hash>_Proof.lean --source {source}`
+4. `spire db insert <workdir>/<your_design>.py --slot {slot_ref} --proof <workdir>/ws/D<hash>_Proof.lean
+   --source {source}`
 
 The gate regenerates the circuit model itself and audits the axioms: no `sorry`, no `axiom`, the
 statement unchanged. A proof that does not check is rejected with the Lean log — fix the design or
@@ -178,11 +179,11 @@ trusted host independently gates your submissions into the real library.
 
 ## Workflow
 
-Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form):
-`work/design.py` defining `build() -> Component/Netlist`. Start from `starting_point.py` or from the
-best admitted design's `design.py`. Iterate with
-`spire db verify work/design.py --slot {slot_ref}` (advisory PASS/FAIL, writes nothing), then submit
-with `spire db insert work/design.py --slot {slot_ref} --source {source}`. Inspect results with
+Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form): one
+file per design in `work/`, any name: every command takes its path (shown as `work/<your_design>.py`). It defines
+`build() -> Component/Netlist`. Start from `starting_point.py` or from the best admitted design's `design.py`.
+Iterate with `spire db verify work/<your_design>.py --slot {slot_ref}` (advisory PASS/FAIL, writes nothing), then
+submit with `spire db insert work/<your_design>.py --slot {slot_ref} --source {source}`. Inspect results with
 `spire db show {slot_ref} --pareto` — the non-dominated designs over area and delay, listed by area only
 for readability, no priority implied — and judge by what the DB reports, never by your own estimate.
 Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `design-db-insert`, …).
@@ -261,7 +262,7 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
                   "`testbench.cycles_mean`). A total over the runs (`TB_CYCLES` summed) ranks the same: it is the mean "
                   "times the number of runs.")
     elif arm == "lean":
-        cycles = ("the `WORST_CYCLES` you declare in `design.py` and prove as part of the statement, not a "
+        cycles = ("the `WORST_CYCLES` you declare in your design file and prove as part of the statement, not a "
                   "measurement; the testbench's longest run only has to stay within it. Declare the smallest bound you "
                   "can prove.")
     else:
@@ -301,7 +302,7 @@ def render_contract_agents_md(info: Dict[str, Any], spec_key: str, *, source: st
         constants = re.findall(r"<([A-Z][A-Z0-9_]*)>", statement)
         oracle = (f"a kernel-checked Lean 4 proof of the slot's contract `{statement}` (`Spec.lean`), then the slot's "
                   f"testbench `tb.sv` ({tb_runs})")
-        declare = (f"Declare {', '.join(f'`{c} = <int>`' for c in constants)} at module level in `design.py`; the "
+        declare = (f"Declare {', '.join(f'`{c} = <int>`' for c in constants)} at module level in your design file; the "
                    "gate puts the value into the statement. " if constants else "")
         upsets = ("\n\nThe slot covers register upsets: the gate adds `stateBits` and `flipBit` to your circuit "
                   "model, so the statement speaks about every register bit your design has."
@@ -312,14 +313,14 @@ def render_contract_agents_md(info: Dict[str, Any], spec_key: str, *, source: st
 Load the `design-db-contract-proof` skill before your first submission (`design-db-lean-proof` has the general Lean
 workflow). In short:
 
-1. {declare}`spire db verify work/design.py --slot {slot_ref} --workspace work/ws`: with no proof yet this
+1. {declare}`spire db verify work/<your_design>.py --slot {slot_ref} --workspace work/ws`: with no proof yet this
    exits 2 on purpose. It writes the Lean workspace (`Spec.lean`: the contract; `GoldenCircuitProof.lean`: the
    starting point's proof, importable; your `D<hash>_Circuit.lean`) and prints the statement to prove. It also runs
    the slot's testbench on your design, in seconds: prove only a design that passes it, and rerun this step after
    every design change.
 2. Write `work/ws/D<hash>_Proof.lean` ending in `theorem implements : <statement>` exactly as printed.
 3. `cd work/ws && lake build` until it passes; read Lean's first error each time.
-4. `spire db insert work/design.py --slot {slot_ref} --proof work/ws/D<hash>_Proof.lean --source {source}`
+4. `spire db insert work/<your_design>.py --slot {slot_ref} --proof work/ws/D<hash>_Proof.lean --source {source}`
 
 The gate translates your circuit itself and audits the axioms: no `sorry`, no `axiom`, the statement unchanged. After
 the proof it runs the slot's testbench ({tb_runs}). A proven design that fails it is rejected as "proof and testbench
@@ -328,16 +329,16 @@ disagree": that points to a bug in the spec, the translation or the testbench; r
     else:
         oracle = f"the slot's own testbench `tb.sv` ({tb_runs})" + (
             " and Python checks in Spire's simulator" if py_checks else "")
-        py_lines = "".join(f"\n- `{c['name']}`: `" + " ".join(["python", f"harness/{c['script']}", "<your design.py>",
+        py_lines = "".join(f"\n- `{c['name']}`: `" + " ".join(["python", f"harness/{c['script']}", "<your_design>.py",
                                                               *(c.get("args") or [])]) + "`" for c in py_checks)
-        py_block = ("\n\nPython checks, each must print PASS (they run your `design.py` in Spire's simulator, so "
-                    "submit `design.py`, not Verilog; their scripts are in the slot's `harness/`):" + py_lines + "\n"
+        py_block = ("\n\nPython checks, each must print PASS (they run your design file in Spire's simulator, so "
+                    "submit the `.py` file, not Verilog; their scripts are in the slot's `harness/`):" + py_lines + "\n"
                     if py_checks else "")
         gate_block = f"""
 ## This slot is judged by its testbench
 
 No proof: a design is admitted when the slot's `tb.sv` prints `PASS` with no errors in {tb_runs}.{py_block}
-`spire db verify work/design.py --slot {slot_ref}` runs the same checks as an advisory PASS/FAIL. The description
+`spire db verify work/<your_design>.py --slot {slot_ref}` runs the same checks as an advisory PASS/FAIL. The description
 asks for correctness in every environment the protocol allows; the testbench samples some of them.
 """
     task = _demote(info["description"], 2) if info.get("description") else "(the slot has no `description.md`)"
@@ -370,10 +371,11 @@ your submissions into the real library.
 
 ## Workflow
 
-Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form): `work/design.py`
-defining `build() -> Component/Netlist`. Start from `starting_point.py` or from an admitted design's `design.py`.
-Iterate with `spire db verify work/design.py --slot {slot_ref}` (advisory, writes nothing), then submit with
-`spire db insert work/design.py --slot {slot_ref} --source {source}`. Judge by what the DB reports
+Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form): one file per design
+in `work/`, any name: every command takes its path (shown as `work/<your_design>.py`). It defines
+`build() -> Component/Netlist`. Start from `starting_point.py` or from an admitted design's `design.py`. Iterate with
+`spire db verify work/<your_design>.py --slot {slot_ref}` (advisory, writes nothing), then submit with
+`spire db insert work/<your_design>.py --slot {slot_ref} --source {source}`. Judge by what the DB reports
 (`spire db show {slot_ref} --objective …`), never by your own estimate. Skills are in `.opencode/skills/`
 (`design-db-contract-proof`, `design-db-inspect`, …).
 {gate_block}{_compute_block(resources)}

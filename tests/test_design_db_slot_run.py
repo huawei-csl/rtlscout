@@ -121,13 +121,14 @@ def test_contract_slot_agents_md(tmp_path):
     assert "### `core`: a task" in md and "#### Cost" in md                         # the task, headings nested
     assert "design-db-contract-proof" in md and "Declare `WORST_CYCLES = <int>` at module level" in md
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
-    assert "worst_area_runtime_product = area × worst-case cycles" in md and "declare in `design.py` and prove" in md
+    assert "worst_area_runtime_product = area × worst-case cycles" in md
+    assert "declare in your design file and prove" in md
     assert "spire db show accel --objective warp --metric transistors" in md and "evaluate_design" not in md
 
     d, key = _contract_slot(tmp_path / "c3sim", sim_c3)
     md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
     assert "judged by its testbench" in md and "No proof" in md and "Lean-gated" not in md
-    assert "- `upsets`: `python harness/pysim.py <your design.py> --quiet`" in md
+    assert "- `upsets`: `python harness/pysim.py <your_design>.py --quiet`" in md
     assert "**mean cycles per run**" in md and "--objective arp --metric transistors" in md
 
     d, key = _contract_slot(tmp_path / "c3lean", lean_c3)
