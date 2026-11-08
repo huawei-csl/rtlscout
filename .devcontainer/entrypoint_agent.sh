@@ -8,6 +8,7 @@
 # Env contract (set by the sandbox spec):
 #   RTLSCOUT_REPO        — mounted repo root; spire comes from $RTLSCOUT_REPO/deps/spire-hdl/src
 #   ELAN_HOME (optional) — mounted Lean toolchain root; $ELAN_HOME/bin is prepended to PATH
+#   OPENCODE_HOME (optional) — mounted folder with a pinned bin/opencode, put on PATH before the image's
 # All other env vars (HOME, SPIREHDL_DB_PATH, provider keys, ...) pass through unchanged.
 set -eu
 
@@ -24,6 +25,7 @@ chmod 755 "$BIN/spire"
 
 # pyenv_eda carries every third-party dependency spire needs (aigverse, numpy, ...).
 export PATH="$BIN:/home/vscode/pyenv_eda/bin:${ELAN_HOME:+$ELAN_HOME/bin:}/usr/local/bin:$PATH"
+export PATH="${OPENCODE_HOME:+$OPENCODE_HOME/bin:}$PATH"   # a pinned opencode before the image's
 
 # The image bakes XDG dirs under /home/vscode (unwritable at the host uid); point them at the
 # writable HOME so opencode can refresh its model catalog instead of failing back to the stale

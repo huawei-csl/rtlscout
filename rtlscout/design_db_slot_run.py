@@ -639,6 +639,13 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
         elif info["verification"].get("method") == "lean":
             raise DesignDBError("orchestrated Lean slot needs `lake` on the host PATH "
                                 "(its ELAN_HOME is mounted into the containers)")
+        oc_home = os.environ.get("RTLSCOUT_OPENCODE_HOME")   # a pinned opencode instead of the image's, no rebuild
+        if oc_home:
+            oc_root = Path(oc_home).resolve()
+            if not (oc_root / "bin" / "opencode").is_file():
+                raise DesignDBError(f"RTLSCOUT_OPENCODE_HOME={oc_home} has no bin/opencode")
+            orch_env["OPENCODE_HOME"] = str(oc_root)
+            orch_mounts_ro += (oc_root,)
     session_id = f"{workdir.parent.name}-{workdir.name}-{os.getpid()}"   # container names must not collide across
     sandbox = make_agent_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
                                  bootstrap=bootstrap, **limits) or LocalSandbox()  # concurrent runs (docker 125)
