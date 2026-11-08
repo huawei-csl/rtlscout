@@ -73,7 +73,8 @@ leaves every output in every cycle unchanged. Then the contract carries over: pr
 your state and the golden's and transfer the golden's theorem. This route improves area and delay, not cycles.
 
 The transfer, for a spec built like `accel_core`'s (`World`, `run`, `DoneAt`, `Safe`, `Live`, `TaskCorrect`;
-adapt the names to your slot's `Spec.lean`); paste it into your proof file:
+adapt the names to your slot's `Spec.lean`); paste it into your proof file, its `open` line included (without it Lean
+does not find `World`, `run` and the other task names):
 
 ```lean
 open SpireSemantics Interface AccelTask
@@ -134,12 +135,14 @@ theorem doneWithin (h : Sim m g R) {d B : Nat} (hg : AccelBounded.DoneWithin d B
 
 Then `theorem implements : Spec.Correct D<hash>_Circuit.machine := Transfer.taskCorrect sim
 GoldenCircuitProof.implements` (with a bound: `⟨Transfer.taskCorrect sim h.1, Transfer.doneWithin sim h.2⟩` from
-`h := GoldenCircuitProof.implements`, and declare the golden's bound, e.g. `WORST_CYCLES = 1000`). Prove `sim`
-field by field: `init` by `rfl` or `decide`; `next` and `out` like the golden's circuit facts, one lemma per register
-or output, `simp only [D<hash>_Circuit.next, GoldenCircuit.next]`, `spire_unfold`, `bv_decide`. A large datapath
-(dozens of multipliers) may need splitting per controller state. `R` is field equality when your registers are the
-golden's, otherwise it says how yours encode the golden's. A clause about your own state (an upset clause over
-`flipBit`) does not transfer; prove it for your circuit, often with the golden's argument.
+`h := GoldenCircuitProof.implements`, and declare the golden's bound, e.g. `WORST_CYCLES = 1000`). Put it directly in
+`namespace D<hash>_Proof`, not in a further namespace: the gate checks `D<hash>_Proof.implements`. Prove `sim` field by
+field: `init` by `rfl` (not `decide`: the circuits' `State` records have no decidable equality); `next` and `out` like
+the golden's circuit facts, one lemma per register or output, `simp only [D<hash>_Circuit.next, GoldenCircuit.next]`,
+`spire_unfold`, `bv_decide`. A large datapath (dozens of multipliers) may need splitting per controller state. `R` is
+field equality when your registers are the golden's, otherwise it says how yours encode the golden's. A clause about
+your own state (an upset clause over `flipBit`) does not transfer; prove it for your circuit, often with the golden's
+argument.
 
 ## Route 2: a new schedule
 
