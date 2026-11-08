@@ -113,6 +113,20 @@ def test_new_metrics_registered():
     assert COST_METRICS["area_runtime_product"] is AreaRuntimeProductCost
 
 
+def test_worst_area_runtime_product(stub_ppa):
+    from rtlscout.cost import COST_METRICS, WorstAreaRuntimeProductCost, make_cost_metric
+    from rtlscout.design_db_fill import OBJECTIVE_TO_COST
+    assert COST_METRICS["worst_area_runtime_product"] is WorstAreaRuntimeProductCost
+    c = make_cost_metric("worst_area_runtime_product", target_delay=500)
+    assert isinstance(c, WorstAreaRuntimeProductCost) and c.primary_key == c.metric_name == "worst_area_runtime_product"
+    r = c.evaluate(Path("."), "matmul_core", sim_stats={"cycles": 1000})
+    assert r.ok and r.value == pytest.approx(100.0 * 1000 * 50.0)                  # area × worst cycles × delay
+    assert r.stats["worst_area_runtime_product"] == r.value and "area_runtime_product" not in r.stats
+    assert not c.evaluate(Path("."), "matmul_core", sim_stats={}).ok
+    assert OBJECTIVE_TO_COST["arp"] == "area_runtime_product"
+    assert OBJECTIVE_TO_COST["warp"] == "worst_area_runtime_product"
+
+
 def test_make_cost_metric_new():
     from rtlscout.cost import make_cost_metric, CyclesCost, RuntimeCost, AreaRuntimeProductCost
     c = make_cost_metric("cycles")

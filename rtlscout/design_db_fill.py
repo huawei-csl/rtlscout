@@ -36,7 +36,10 @@ from spire.design_db.verify_sim import (_ports_split, _run_verilator, _tb_text, 
 
 #: objective (selection vocabulary) -> RTLScout cost metric driving the campaign. PPA metrics need
 #: the tech_eval/OpenROAD stack per eval — 'transistors' is the fast, always-available default.
-OBJECTIVE_TO_COST = {"area": "transistors", "delay": "delay", "adp": "area_delay_product"}
+#: The cycle objectives of contract slots: Spire's `arp` (mean cycles per run) ranks like `area_runtime_product`
+#: (cycles summed over the runs), `warp` is the worst-case product.
+OBJECTIVE_TO_COST = {"area": "transistors", "delay": "delay", "adp": "area_delay_product",
+                     "arp": "area_runtime_product", "warp": "worst_area_runtime_product"}
 
 FILL_MODEL_ENV = "RTLSCOUT_FILL_MODEL"
 

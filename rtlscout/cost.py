@@ -1565,6 +1565,29 @@ class AreaRuntimeProductCost(PPACost):
         return result
 
 
+class WorstAreaRuntimeProductCost(AreaRuntimeProductCost):
+    """Cost metric: worst_area_runtime_product = area × worst-case cycles × delay.
+
+    The product of ``area_runtime_product`` for a worst-case contract: the testbench prints its longest run as
+    ``TB_CYCLES`` instead of the sum, so the cycles are the worst case it observed. This is RTLScout's name for Spire's
+    ``warp`` objective, where a design-DB slot supplies the cycles itself (the proved bound in a Lean slot).
+    """
+
+    _name = "worst_area_runtime_product"
+    primary_key = "worst_area_runtime_product"
+    cost_description = ("worst_area_runtime_product = area × worst-case cycles × achieved-delay: the cycles of the "
+                        "slowest run, not a sum or a mean. Only the worst case counts, so a faster average does not "
+                        "help while one rare run stays slow.")
+
+    def evaluate(self, workdir: Path, top_module: Optional[str] = None,
+                 design_file: Optional[Path] = None,
+                 sim_stats: Optional[Dict] = None) -> CostResult:
+        result = super().evaluate(workdir, top_module, design_file, sim_stats)
+        if result.ok:
+            result.stats["worst_area_runtime_product"] = result.stats.pop("area_runtime_product")
+        return result
+
+
 # ---------------------------------------------------------------------------
 # Data-movement (access) cost metrics. Read/write accesses are the dominant
 # energy cost in real accelerators (a fetch costs far more than the MAC that
@@ -1767,6 +1790,7 @@ COST_METRICS = {
     "cycles": CyclesCost,
     "runtime": RuntimeCost,
     "area_runtime_product": AreaRuntimeProductCost,
+    "worst_area_runtime_product": WorstAreaRuntimeProductCost,
     "accesses": AccessCost,
     "energy": PPAEnergyCost,
     "access_area_runtime_product": AccessAreaRuntimeProductCost,
@@ -1835,7 +1859,7 @@ def make_cost_metric(name: str, target_delay: float = 500.0,
     if name == "energy_area_runtime_product":
         return EnergyAreaRuntimeProductCost(target_delay=target_delay, technology=technology,
                                             run_netlist_sim=run_netlist_sim, energy_exp=energy_exp)
-    # runtime / area_runtime_product subclass PPACost and fall through to the PPA constructor
+    # runtime / (worst_)area_runtime_product subclass PPACost and fall through to the PPA constructor
     # below so they receive target_delay / technology.
     cls = COST_METRICS.get(name)
     if cls is None:
