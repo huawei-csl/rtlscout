@@ -84,6 +84,57 @@ def test_provisioning_is_slot_first(lean_slot, tmp_path):
     assert "8 CPU cores and 16g of RAM" in md2 and "60\nminutes" in md2 and "`nproc` still reports" in md2
 
 
+def _contract_slot(tmp_path, verification):
+    """A contract slot's files as Spire freezes them (no lake, no simulator needed to render its AGENTS.md)."""
+    from spire.design_db import DesignDB
+    key = "a" * 64
+    d = DesignDB(tmp_path / "db")
+    slot = d.slot_dir(key)
+    (slot / "designs").mkdir(parents=True)
+    d.write_json(slot / "spec.json", {"class": "sequential", "ports": [
+        {"name": "clk", "dir": "input", "width": 1, "signed": False},
+        {"name": "done", "dir": "output", "width": 1, "signed": False}]})
+    d.write_json(slot / "verification.json", verification)
+    (slot / "description.md").write_text("# `core`: a task\n\nCompute it.\n\n## Cost\n\nTB_CYCLES summed.\n")
+    (slot / "golden.v").write_text("module accel_core(input clk, output done);\nendmodule\n")
+    d.write_json(d.manifest_path, {"schema": 1, "slots": {"accel": {"spec_key": key}}})
+    return d, key
+
+
+def test_contract_slot_agents_md(tmp_path):
+    from rtlscout.design_db_slot_run import _slot_info, contract_arm, render_slot_agents_md
+    adversary = {"name": "adversary", "args": ["-GENV=2"]}
+    lean_c2 = {"method": "lean", "statement": "Spec.Correct <WORST_CYCLES> <Circuit>.machine", "objective": "warp",
+               "testbench_checks": [{**adversary, "max_cycles": "<WORST_CYCLES>"}]}
+    sim_c3 = {"method": "testbench", "objective": "arp", "testbench_checks": [adversary],
+              "python_checks": [{"name": "upsets", "script": "pysim.py", "files": ["pysim.py"], "args": ["--quiet"]}]}
+    lean_c3 = {"method": "lean", "statement": "Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit",
+               "state_addressing": True, "objective": "arp"}
+    assert [contract_arm(v) for v in (lean_c2, sim_c3, {"method": "lean"}, {"method": "cec"})] == \
+        ["lean", "testbench", None, None]
+
+    d, key = _contract_slot(tmp_path / "c2", lean_c2)
+    info = _slot_info(d, key)
+    assert info["top"] == "accel_core" and info["description"].startswith("# `core`")
+    md = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "**contract slot**" in md and "the module name is free" not in md and "module name `accel_core`" in md
+    assert "### `core`: a task" in md and "#### Cost" in md                         # the task, headings nested
+    assert "design-db-contract-proof" in md and "Declare `WORST_CYCLES = <int>` at module level" in md
+    assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
+    assert "worst_area_runtime_product = area × worst-case cycles" in md and "declare in `design.py` and prove" in md
+    assert "spire db show accel --objective warp --metric transistors" in md and "evaluate_design" not in md
+
+    d, key = _contract_slot(tmp_path / "c3sim", sim_c3)
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "judged by its testbench" in md and "No proof" in md and "Lean-gated" not in md
+    assert "- `upsets`: `python harness/pysim.py <your design.py> --quiet`" in md
+    assert "**mean cycles per run**" in md and "--objective arp --metric transistors" in md
+
+    d, key = _contract_slot(tmp_path / "c3lean", lean_c3)
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "register upsets" in md and "Declare" not in md and "its default run)" in md
+
+
 @requires_lean
 def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
     from rtlscout.design_db_slot_run import run_slot_agent

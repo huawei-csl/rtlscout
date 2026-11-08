@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -22,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 from spire.design_db import DesignDB, DesignDBError, insert_design
 from spire.design_db.verify import VerificationError
+from spire.design_db.verify_sim import _top_module_name
 
 from rtlscout import paths
 from rtlscout.design_db_skills import provision_design_db_skills
@@ -103,13 +105,18 @@ def _slot_info(d: DesignDB, spec_key: str) -> Dict[str, Any]:
     manifest = d.read_json(d.manifest_path, {"slots": {}}).get("slots", {})
     names = [n for n, e in manifest.items() if e.get("spec_key") == spec_key]
     layers = sorted(p.stem for p in (slot / "lean" / "specs").glob("*.json")) if (slot / "lean").is_dir() else []
-    return {"slot_dir": slot, "spec": spec, "verification": ver, "name": names[0] if names else None, "layers": layers}
+    desc, golden = slot / "description.md", slot / "golden.v"
+    return {"slot_dir": slot, "spec": spec, "verification": ver, "name": names[0] if names else None, "layers": layers,
+            "description": desc.read_text() if desc.is_file() else None,
+            "top": _top_module_name(golden.read_text()) if golden.is_file() else None}
 
 
 def render_slot_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path,
                           resources: Optional[Dict[str, Any]] = None) -> str:
     """`resources` = the enforced envelope ({cpus, memory, wall_clock_min}); None when nothing is enforced."""
     spec, ver = info["spec"], info["verification"]
+    if contract_arm(ver):
+        return render_contract_agents_md(info, spec_key, source=source, db_root=db_root, resources=resources)
     slot_ref = info["name"] or spec_key
     ports = "\n".join(f"| `{p['name']}` | {p['dir']} | {p['width']} | {'signed' if p['signed'] else 'unsigned'} |"
                       for p in spec["ports"])
@@ -146,16 +153,7 @@ statement unchanged. A proof that does not check is rejected with the Lean log �
 the proof, never the frozen files. A nicer spec formulation can be added with `add-spec` (skill
 `design-db-lean-spec`) — it must be proven equivalent to `Spec.Correct` and helps every later proof.
 """
-    compute_block = ""
-    if resources:
-        compute_block = f"""
-## Compute budget
-
-This run is confined to **{resources['cpus']:g} CPU cores and {resources['memory']} of RAM** (a container quota;
-`nproc` still reports the host's cores, so do not size parallel work from it) for **{resources['wall_clock_min']:g}
-minutes** of wall clock (`./remaining_time`). Gate checks (`spire db verify`/`insert`, `lake build`) are
-single-threaded; independent builds, simulations or evaluations may run in parallel within this budget.
-"""
+    compute_block = _compute_block(resources)
     return f"""# Optimize design-DB slot `{slot_ref}`
 
 You optimize ONE slot of the Spire design DB — a library of verified implementations of the same
@@ -189,6 +187,194 @@ with `spire db insert work/design.py --slot {slot_ref} --source {source}`. Inspe
 for readability, no priority implied — and judge by what the DB reports, never by your own estimate.
 Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `design-db-insert`, …).
 {lean_block}{compute_block}
+## Rules
+
+- Work only under `work/` (create it). **Never write into the candidate DB by hand** — use
+  `spire db insert`; the trusted host regenerates and verifies every submitted design afterward.
+- Do not fabricate metrics; the gate stamps them.
+- `./remaining_time` shows the budget left. Do not stop early; when little time remains, the last
+  useful act is one final `spire db insert` of your best passing design.
+- Finish with one short paragraph: the slot and the candidate design_ids you submitted.
+"""
+
+
+def _compute_block(resources: Optional[Dict[str, Any]]) -> str:
+    if not resources:
+        return ""
+    return f"""
+## Compute budget
+
+This run is confined to **{resources['cpus']:g} CPU cores and {resources['memory']} of RAM** (a container quota;
+`nproc` still reports the host's cores, so do not size parallel work from it) for **{resources['wall_clock_min']:g}
+minutes** of wall clock (`./remaining_time`). Gate checks (`spire db verify`/`insert`, `lake build`) are
+single-threaded; independent builds, simulations or evaluations may run in parallel within this budget.
+"""
+
+
+def contract_arm(ver: Dict[str, Any]) -> Optional[str]:
+    """The arm of a contract slot, one judged against the task in its `description.md` instead of the golden: `lean`
+    (a proof of the slot's statement) or `testbench` (the slot's own testbench); None for any other slot."""
+    if ver.get("method") == "testbench":
+        return "testbench"
+    return "lean" if ver.get("method") == "lean" and ver.get("statement") else None
+
+
+def _demote(md: str, levels: int) -> str:
+    """The Markdown text with every heading `levels` deeper (fenced code untouched)."""
+    out, fenced = [], False
+    for line in md.splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        elif not fenced and re.match(r"#{1,6} ", line):
+            line = "#" * levels + line
+        out.append(line)
+    return "\n".join(out)
+
+
+def _tb_checks(ver: Dict[str, Any]) -> str:
+    """The slot's extra testbench runs, e.g. "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)"."""
+    parts = []
+    for c in ver.get("testbench_checks") or []:
+        limit = c.get("max_cycles")
+        limit = "" if limit is None else f", at most `{str(limit).strip('<>')}` cycles"
+        parts.append(f"`{c['name']}` (`{' '.join(c.get('args') or [])}`{limit})")
+    if not parts:
+        return ""
+    return ("the check " if len(parts) == 1 else "the checks ") + ", ".join(parts)
+
+
+def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str) -> str:
+    """How the slot ranks designs: its objective in RTLScout's cost wording, the cycles per arm, and area and delay
+    from the gate's built-in `transistors` system (a technology such as asap7 is not scored in slot runs)."""
+    from rtlscout.cost import COST_METRICS
+    from rtlscout.design_db_fill import OBJECTIVE_TO_COST
+    objective = ver.get("objective")
+    if objective not in OBJECTIVE_TO_COST:
+        return f"""
+## Cost
+
+The slot names no cost; designs are compared by area and delay (`spire db show {slot_ref} --pareto`).
+"""
+    wording = COST_METRICS[OBJECTIVE_TO_COST[objective]].cost_description
+    if objective == "arp":
+        cycles = ("the testbench's **mean cycles per run** (its `TB_RUNSTATS mean`, stored as "
+                  "`testbench.cycles_mean`). A total over the runs (`TB_CYCLES` summed) ranks the same: it is the mean "
+                  "times the number of runs.")
+    elif arm == "lean":
+        cycles = ("the `WORST_CYCLES` you declare in `design.py` and prove as part of the statement, not a "
+                  "measurement; the testbench's longest run only has to stay within it. Declare the smallest bound you "
+                  "can prove.")
+    else:
+        runs = _tb_checks(ver)
+        cycles = ("the **longest run** the gate observes over the testbench's default run"
+                  + (f" and {runs}" if runs else "") + ", stored as `worst_cycles.value`.")
+    where = (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count and "
+             f"the AIG depth (logic levels between registers), the `transistors` measurement system. The ranking: "
+             f"`spire db show {slot_ref} --objective {objective} --metric transistors`.")
+    return f"""
+## Cost
+
+This section replaces the description's Cost section for this slot. The DB ranks designs by `{objective}` =
+area × cycles × delay, lowest first. In the words of RTLScout's task-level metric (there with OpenROAD's area and
+achieved delay; here see below): {wording}
+
+The cycles are {cycles}
+
+{where} Designs the objective cannot be computed for are listed under `unmeasured`.
+"""
+
+
+def render_contract_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path,
+                              resources: Optional[Dict[str, Any]] = None) -> str:
+    """AGENTS.md for a contract slot: the task word for word from the slot's `description.md`, the slot's cost, and
+    the arm's gate (a proof of the statement, or the slot's own testbench and checks)."""
+    spec, ver = info["spec"], info["verification"]
+    arm = contract_arm(ver)
+    slot_ref = info["name"] or spec_key
+    ports = "\n".join(f"| `{p['name']}` | {p['dir']} | {p['width']} | {'signed' if p['signed'] else 'unsigned'} |"
+                      for p in spec["ports"])
+    checks = _tb_checks(ver)
+    tb_runs = "its default run" + (f" and {checks}" if checks else "")
+    py_checks = ver.get("python_checks") or []
+    if arm == "lean":
+        statement = ver["statement"]
+        constants = re.findall(r"<([A-Z][A-Z0-9_]*)>", statement)
+        oracle = (f"a kernel-checked Lean 4 proof of the slot's contract `{statement}` (`Spec.lean`), then the slot's "
+                  f"testbench `tb.sv` ({tb_runs})")
+        declare = (f"Declare {', '.join(f'`{c} = <int>`' for c in constants)} at module level in `design.py`; the "
+                   "gate puts the value into the statement. " if constants else "")
+        upsets = ("\n\nThe slot covers register upsets: the gate adds `stateBits` and `flipBit` to your circuit "
+                  "model, so the statement speaks about every register bit your design has."
+                  if ver.get("state_addressing") else "")
+        gate_block = f"""
+## This slot is Lean-gated with a contract: every insert needs a proof
+
+Load the `design-db-contract-proof` skill before your first submission (`design-db-lean-proof` has the general Lean
+workflow). In short:
+
+1. {declare}`spire db verify work/design.py --slot {slot_ref} --workspace work/ws`: with no proof yet this
+   exits 2 on purpose. It writes the Lean workspace (`Spec.lean`: the contract; `GoldenCircuitProof.lean`: the
+   starting point's proof, importable; your `D<hash>_Circuit.lean`) and prints the statement to prove.
+2. Write `work/ws/D<hash>_Proof.lean` ending in `theorem implements : <statement>` exactly as printed.
+3. `cd work/ws && lake build` until it passes; read Lean's first error each time.
+4. `spire db insert work/design.py --slot {slot_ref} --proof work/ws/D<hash>_Proof.lean --source {source}`
+
+The gate translates your circuit itself and audits the axioms: no `sorry`, no `axiom`, the statement unchanged. After
+the proof it runs the slot's testbench ({tb_runs}). A proven design that fails it is rejected as "proof and testbench
+disagree": that points to a bug in the spec, the translation or the testbench; report it in your summary.{upsets}
+"""
+    else:
+        oracle = f"the slot's own testbench `tb.sv` ({tb_runs})" + (
+            " and Python checks in Spire's simulator" if py_checks else "")
+        py_lines = "".join(f"\n- `{c['name']}`: `" + " ".join(["python", f"harness/{c['script']}", "<your design.py>",
+                                                              *(c.get("args") or [])]) + "`" for c in py_checks)
+        py_block = ("\n\nPython checks, each must print PASS (they run your `design.py` in Spire's simulator, so "
+                    "submit `design.py`, not Verilog; their scripts are in the slot's `harness/`):" + py_lines + "\n"
+                    if py_checks else "")
+        gate_block = f"""
+## This slot is judged by its testbench
+
+No proof: a design is admitted when the slot's `tb.sv` prints `PASS` with no errors in {tb_runs}.{py_block}
+`spire db verify work/design.py --slot {slot_ref}` runs the same checks as an advisory PASS/FAIL. The description
+asks for correctness in every environment the protocol allows; the testbench samples some of them.
+"""
+    task = _demote(info["description"], 2) if info.get("description") else "(the slot has no `description.md`)"
+    top = info.get("top")
+    return f"""# Optimize design-DB slot `{slot_ref}`
+
+You optimize ONE slot of the Spire design DB — a library of verified implementations of the same task. This is a
+**contract slot**: a design is admitted when it meets the task below, not when it equals the starting point, so any
+schedule, structure or microarchitecture the task allows is welcome. Goal: correct designs that lower the slot's
+cost (see Cost). This is a disposable candidate DB; after you stop, the trusted host independently gates
+your submissions into the real library.
+
+- spec_key: `{spec_key}`
+- slot directory: `{db_root}/v1/{spec_key}/` — `description.md` (the task, below), `tb.sv` + `vectors.dat` (the
+  testbench), `starting_point.py` (the starting point as spire source, admitted as the slot's first design),
+  `golden.v` (the same as Verilog), `spec.json` (port contract), `designs/` (admitted implementations with
+  `metrics.json`)
+- circuit class: {spec.get('class')} · oracle: {oracle}
+- `$SPIREHDL_DB_PATH` is set to the disposable candidate DB.
+
+## Task (the slot's `description.md`, word for word)
+
+{task}
+{_cost_section(ver, arm, slot_ref)}
+## Interface (must match exactly, the module name `{top}` too: the testbench instantiates it)
+
+| port | dir | width | signedness |
+|---|---|---|---|
+{ports}
+
+## Workflow
+
+Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form): `work/design.py`
+defining `build() -> Component/Netlist`. Start from `starting_point.py` or from an admitted design's `design.py`.
+Iterate with `spire db verify work/design.py --slot {slot_ref}` (advisory, writes nothing), then submit with
+`spire db insert work/design.py --slot {slot_ref} --source {source}`. Judge by what the DB reports
+(`spire db show {slot_ref} --objective …`), never by your own estimate. Skills are in `.opencode/skills/`
+(`design-db-contract-proof`, `design-db-inspect`, …).
+{gate_block}{_compute_block(resources)}
 ## Rules
 
 - Work only under `work/` (create it). **Never write into the candidate DB by hand** — use
