@@ -314,7 +314,9 @@ workflow). In short:
 
 1. {declare}`spire db verify work/design.py --slot {slot_ref} --workspace work/ws`: with no proof yet this
    exits 2 on purpose. It writes the Lean workspace (`Spec.lean`: the contract; `GoldenCircuitProof.lean`: the
-   starting point's proof, importable; your `D<hash>_Circuit.lean`) and prints the statement to prove.
+   starting point's proof, importable; your `D<hash>_Circuit.lean`) and prints the statement to prove. It also runs
+   the slot's testbench on your design, in seconds: prove only a design that passes it, and rerun this step after
+   every design change.
 2. Write `work/ws/D<hash>_Proof.lean` ending in `theorem implements : <statement>` exactly as printed.
 3. `cd work/ws && lake build` until it passes; read Lean's first error each time.
 4. `spire db insert work/design.py --slot {slot_ref} --proof work/ws/D<hash>_Proof.lean --source {source}`

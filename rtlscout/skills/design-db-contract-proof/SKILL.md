@@ -27,6 +27,13 @@ records it with the design. A bound is a claim: too small and it cannot be prove
 in a slot ranked by `warp` it is the cycle count of your cost. The same netlist with another bound is another design.
 `spire db verify work/design.py --slot <slot> --workspace work/ws` prints the filled statement and the file to write.
 
+## Check the design on the testbench before the proof
+
+Without `--proof`, `spire db verify … --workspace work/ws` also runs the slot's testbench on your design, in seconds,
+and prints its numbers or its failure. Prove only a design that passes it: a design that fails cannot be admitted,
+and a proof attempt on it costs minutes and ends in `bv_decide` counterexamples. Rerun it after every design change,
+before `lake build`.
+
 ## The gate, in order
 
 1. Translates your netlist to `D<hash>_Circuit.lean` (`State`, `init`, `next`, `out`, `machine`; `stateBits`,
