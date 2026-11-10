@@ -18,6 +18,17 @@ Output: `{"verdict": "PASS"|"FAIL", …}` (exit 2 on FAIL, with the reason). A "
 set" error means the slot's oracle isn't configured — for sequential slots see the
 design-db-dv-prep skill.
 
+## What would it cost?
+
+```
+spire db cost cand.py --slot <name|key> [--objective area|delay|adp|arp|warp] [--metric transistors|aig]
+```
+
+Prints the area and delay the gate would stamp, the objective (default: the slot's own, else `adp`) and the best
+admitted design with `ratio_to_best`; admits and writes nothing. It is not a correctness check: only a contract
+slot's testbench is run (a design that fails it has no cost, exit 2), no CEC and no proof (`not_checked` lists what
+was left out).
+
 ## Notes
 
 - Advisory means advisory: a PASS here does not admit the design. `spire db insert` re-runs the

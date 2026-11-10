@@ -272,6 +272,14 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
     where = (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count and "
              f"the AIG depth (logic levels between registers), the `transistors` measurement system. The ranking: "
              f"`spire db show {slot_ref} --objective {objective} --metric transistors`.")
+    unchecked = ("no proof" if arm == "lean" else "not the gate's other checks")
+    claim = (" Its cycles are the `WORST_CYCLES` your design file declares, a claim until you prove it: a cost from a "
+             "bound you cannot prove is worth nothing." if arm == "lean" and objective == "warp" else "")
+    preview = (f"**The cost of a design before you submit it:** "
+               f"`spire db cost work/<your_design>.py --slot {slot_ref}` prints, in seconds and without admitting anything, the design's area, delay and cycles, its "
+               f"`{objective}` as the DB would compute it, and the best admitted design with `ratio_to_best` (below 1: "
+               f"better than everything admitted). It runs the slot's testbench, since a design that fails it has no "
+               f"cost, and {unchecked}.{claim}")
     return f"""
 ## Cost
 
@@ -282,6 +290,8 @@ achieved delay; here see below): {wording}
 The cycles are {cycles}
 
 {where} Designs the objective cannot be computed for are listed under `unmeasured`.
+
+{preview}
 """
 
 
@@ -325,6 +335,15 @@ workflow). In short:
 The gate translates your circuit itself and audits the axioms: no `sorry`, no `axiom`, the statement unchanged. After
 the proof it runs the slot's testbench ({tb_runs}). A proven design that fails it is rejected as "proof and testbench
 disagree": that points to a bug in the spec, the translation or the testbench; report it in your summary.{upsets}
+
+### Explore by cost, then prove
+
+A proof takes minutes to hours; `spire db cost` and the testbench in step 1 take seconds. Get one design of your own
+admitted early, so that a valid result is banked. From then on you can explore for a while without proving anything:
+try several designs, compare them with `spire db cost` (see Cost), drop those that fail the testbench or do not
+beat the best admitted design, and start a proof only for a candidate whose cost is clearly lower and whose
+invariant you can state. Several rounds of exploration between two proofs are normal. Keep enough time for the
+proof of the candidate you choose: an unproved design counts for nothing.
 """
     else:
         oracle = f"the slot's own testbench `tb.sv` ({tb_runs})" + (
@@ -340,6 +359,8 @@ disagree": that points to a bug in the spec, the translation or the testbench; r
 No proof: a design is admitted when the slot's `tb.sv` prints `PASS` with no errors in {tb_runs}.{py_block}
 `spire db verify work/<your_design>.py --slot {slot_ref}` runs the same checks as an advisory PASS/FAIL. The description
 asks for correctness in every environment the protocol allows; the testbench samples some of them.
+
+To compare designs before submitting, `spire db cost` (see Cost) is the quick loop: testbench and cost in one call.
 """
     task = _demote(info["description"], 2) if info.get("description") else "(the slot has no `description.md`)"
     top = info.get("top")

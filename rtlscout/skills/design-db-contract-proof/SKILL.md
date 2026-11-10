@@ -35,6 +35,12 @@ and prints its numbers or its failure. Prove only a design that passes it: a des
 and a proof attempt on it costs minutes and ends in `bv_decide` counterexamples. Rerun it after every design change,
 before `lake build`.
 
+`spire db cost work/<your_design>.py --slot <slot>` goes one step further: the same testbench run, then the design's
+area, delay and cycles and the slot's objective computed from them, next to the best admitted design
+(`ratio_to_best` below 1: better). No proof, nothing admitted. In a slot ranked by `warp` its cycles are your
+declared `WORST_CYCLES`, so the number holds only if you can prove that bound. Use it to choose what to prove: with
+one valid design admitted, compare several candidates by cost and prove only one that clearly wins.
+
 ## The gate, in order
 
 1. Translates your netlist to `D<hash>_Circuit.lean` (`State`, `init`, `next`, `out`, `machine`; `stateBits`,
