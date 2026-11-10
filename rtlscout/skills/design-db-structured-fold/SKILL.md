@@ -1,6 +1,6 @@
 ---
 name: design-db-structured-fold
-description: For compressor, Wallace, Dadda and Baugh-Wooley trees and any design that repeats one small step along a schedule — author it as a `Fold` or `Scan` over an `IRComposite` so the gate's Lean model keeps the fold, then prove that one step preserves an invariant and lift it over the schedule. `BitHeap.lean` has generic value lemmas for the unsigned and the signed (Baugh-Wooley) initial heap, so the proof text does not depend on the width; a good choice where whole-design `bv_decide` no longer terminates (multipliers beyond a few bits, for example). Worked 4×4 unsigned and signed multipliers, admitted through the gate.
+description: For compressor, Wallace, Dadda and Baugh-Wooley trees and any design that repeats one small step along a schedule — author it as a `Fold` or `Scan` over an `IRComposite` so the gate's Lean model keeps the fold, then prove that one step preserves an invariant and lift it over the schedule. `BitHeap.lean` has generic value lemmas for the unsigned and the signed (Baugh-Wooley) initial heap, so the proof text does not depend on the width; a good choice where whole-design `bv_decide` no longer terminates (multipliers beyond a few bits, for example). Worked 4×4 unsigned and signed multipliers, admitted through the gate; Part C covers a fold in a design with registers (worked registered dot product).
 ---
 
 # Structured designs: author as a fold, prove by an invariant
@@ -54,6 +54,7 @@ def fold0 (i : Inputs) : List (List Bool) := ([…] : List Nat).foldl (fun acc k
 -- eval uses `pack w (…)` wherever a structured value is consumed as a bitvector
 ```
 `Structured` is design-agnostic. Everything about *your* design is in these three defs.
+(This is the combinational form. In a design with registers the defs also take the state: Part C.)
 
 ### Proof recipe (one route that works; adapt it, combine it with others, or take your own)
 1. **Name the traced step.** If your step is the skill's `compress`, `stepAt0 k H = applyAt k compress32 H` holds
@@ -143,3 +144,54 @@ Worked examples (proved and admitted through the gate; axioms `[propext, Quot.so
 - `examples/bw4_signed.py` + `examples/Bw4Proof.lean` — the signed variant: same fold lemmas, `init_eq` by `rfl`,
   `init_V` via `bwHeap_V_int`, `eval_p : (eval i).p = mulSS 8 i.a i.b`. The same text checks at every width we
   tried (the scaling study in `metadocuments/scaling_study` runs it up to 24 bits signed and 48 unsigned).
+
+## Part C — a fold in a design with registers
+
+Parts A and B are written for a combinational design (`eval i`). A `Fold` or `Scan` can equally sit in a design with
+registers: in an output's logic or in a register's next-state logic, with registers and logic over registers among
+its leaves. Authoring is unchanged. What differs is the emitted model and three places of the proof.
+
+### What the gate emits
+```lean
+def stepAt0 (k : Nat) (H : List (List Bool)) : List (List Bool) := applyAt k (fun r0 => …) H  -- as before
+def init0 (s : State) (i : Inputs) : List (List Bool) := [[…], …]     -- leaves read `s.<register>` and `i.<port>`
+def fold0 (s : State) (i : Inputs) : List (List Bool) :=
+  ([…] : List Nat).foldl (fun acc k => stepAt0 k acc) (init0 s i)
+def next (s : State) (i : Inputs) : State :=
+  … { …, acc := resizeU 11 (addUU 12 (pack 11 ((fold0 s i).map …)) …), … }
+def out (s : State) (i : Inputs) : Outputs := …                        -- may refer to `fold<n> s i` as well
+```
+Every fold def takes `(s : State) (i : Inputs)`, also when it reads only one of them, and stands between `init` and
+`next`. The step def is unchanged, so steps 1 to 3 of the recipe (the step, the invariant, the lift) and the shape
+facts carry over with `s i` in place of `i`.
+
+### What changes in the proof
+1. **Name the words the leaves are cut from.** A leaf is usually a bit of some logic over registers (a selected
+   buffer word, say), and the model writes that logic out in full at every leaf: `init0` can be tens of kilobytes
+   with the same select tree hundreds of times. Do not read it leaf by leaf. Define each such word once in your proof
+   file, with its term copied from the model (`def x (s : State) : BitVec 32 := mux (s.sel) (s.xb1) (s.xb0)`), and
+   state the input edge over slices of these words: `init0 s i = dotHeap (xs s) (ws s)`. The proof is the same
+   `simp only [init0, <readback lemmas>]; rfl` as in Part B; the size of `init0` does not slow it down (a 66 kB
+   `init0` checks in under a second), and a wrong copy shows up as this `rfl` failing.
+2. **The value lemma is about words, not about the state.** Prove the heap's value for arbitrary element lists
+   (`dotHeap_V (xs ws : List (BitVec 4)) …`), by induction where the design repeats (a fused dot product is
+   `(List.zipWith bw4 xs ws).foldr hadd []`, and `hadd_V` with one product's `bwHeap_V_int` gives any number of
+   products). The state enters only when you instantiate it.
+3. **The output edge is a field of `next` or `out`.** Copy the fold's consumer from the model into a def
+   (`def y0 (s i) : BitVec 11 := resizeU 11 (addUU 12 (pack 11 …) (pack 11 …))`), prove `y0 s i = <spec>` with
+   `rows_out` as in Part B, and connect it with `have h : (next s i).acc = y0 s i := rfl` (for an output:
+   `(out s i).<port>`; several folds concatenated into one port: `… = y3 s i ++ y2 s i ++ y1 s i ++ y0 s i`). This
+   `rfl` only projects the field; it does not unfold the fold.
+
+The result is a circuit fact such as `(next s i).acc = dot (xs s) (ws s)`: the datapath as a function of named
+words, with no `bv_decide` through the tree. In a contract slot it is one of the facts of the proof's first layer
+(`design-db-contract-proof`), next to the controller facts that `bv_decide` proves.
+
+Worked example (checked with `lake build` against the gate's translation of the design; axioms `[propext,
+Classical.choice, Quot.sound]`):
+- `examples/dot8_seq.py` — an 8-element signed dot product (4-bit elements, mod 2^11) of a selected X register with
+  a W register as one fused Baugh-Wooley heap, the sum registered in `acc`.
+- `examples/Dot8SeqProof.lean` — the generic part (`bw4_V`, `fuse_V`, `dotHeap_V`, `dot_emod`, `y_of`), then the
+  design's part: the named word `x`, `init0_eq`, `init0_heights`, `fold0_le2`, `y0_eq`, `next_acc`. The same text,
+  with ten named words and four folds, proves the written word of an `accel_core` design that computes a Y word by
+  four such heaps.

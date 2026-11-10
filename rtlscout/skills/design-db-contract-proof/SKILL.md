@@ -74,6 +74,12 @@ The starting point's proof is usually built in layers (in the `accel_core` slots
 Lemmas that do not mention the golden's `State` (the arithmetic and word lemmas, the fairness lemmas) apply to your
 design as they are. Those over `GoldenCircuit.State` are templates: copy them with your circuit's names.
 
+**A datapath that `bv_decide` cannot close** (a wide multiplier, a dot product in one cycle) can be authored as a
+`Fold`: a compressor tree whose Lean model keeps the fold, also in a design with registers. Its circuit fact, for
+example `(out s i).wr_data = dot (xs s) (ws3 s) ++ … ++ dot (xs s) (ws0 s)` over the selected buffer words, is then
+proved by an invariant of one step instead of by the solver; see `design-db-structured-fold`, Part C. The other
+layers use that fact like any other circuit fact.
+
 ## Route 1: same cycle behaviour as the golden (or an admitted design)
 
 A datapath or encoding change that keeps the schedule (sharing, other adders or multipliers, another state encoding)
