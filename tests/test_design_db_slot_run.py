@@ -124,6 +124,10 @@ def test_contract_slot_agents_md(tmp_path):
     assert "worst_area_runtime_product = area × worst-case cycles" in md
     assert "declare in your design file and prove" in md
     assert "spire db show accel --objective warp --metric transistors" in md and "evaluate_design" not in md
+    replaces = "This section replaces the description's Cost section"                # only when it has one
+    (d.slot_dir(key) / "description.md").write_text("# `core`: a task\n\nCompute it.\n\n## Testbench and cost\n")
+    plain = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert replaces in md and replaces not in plain and "\n## Cost\n\nThe DB ranks designs by `warp`" in plain
 
     d, key = _contract_slot(tmp_path / "c3sim", sim_c3)
     md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
@@ -134,6 +138,16 @@ def test_contract_slot_agents_md(tmp_path):
     d, key = _contract_slot(tmp_path / "c3lean", lean_c3)
     md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
     assert "register upsets" in md and "Declare" not in md and "its default run)" in md
+
+    limited = {**lean_c2, "objective": "wacp", "delay_limit": 12}                   # the delay as a limit, not a factor
+    d, key = _contract_slot(tmp_path / "c6", limited)
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "ranks designs by `wacp` =\narea × cycles, lowest first.\n" in md and "× delay" not in md
+    assert "it is a limit: the gate rejects a design whose delay is above **12**" in md
+    assert "a claim until you prove it" in md and "--objective wacp --metric transistors" in md
+    d, key = _contract_slot(tmp_path / "c6sim", {**sim_c3, "delay_limit": 12})
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "area × cycles × delay" in md and "The slot also limits the delay: the gate rejects" in md
 
 
 @requires_lean

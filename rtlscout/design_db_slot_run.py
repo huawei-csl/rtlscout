@@ -244,20 +244,29 @@ def _tb_checks(ver: Dict[str, Any]) -> str:
     return ("the check " if len(parts) == 1 else "the checks ") + ", ".join(parts)
 
 
-def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str) -> str:
-    """How the slot ranks designs: its objective in RTLScout's cost wording, the cycles per arm, and area and delay
-    from the gate's built-in `transistors` system (a technology such as asap7 is not scored in slot runs)."""
+def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str) -> str:
+    """How the slot ranks designs: its objective (in RTLScout's cost wording where it has one), the cycles per arm, the
+    slot's delay limit, and area and delay from the gate's built-in `transistors` system (a technology such as asap7
+    is not scored in slot runs). When the slot's description has a Cost section of its own, this one says that it
+    replaces it."""
+    from spire.design_db.select import CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, NO_DELAY_OBJECTIVES
     from rtlscout.cost import COST_METRICS
     from rtlscout.design_db_fill import OBJECTIVE_TO_COST
-    objective = ver.get("objective")
-    if objective not in OBJECTIVE_TO_COST:
+    objective, limit = ver.get("objective"), ver.get("delay_limit")
+    rejects = ("" if limit is None else f"the gate rejects a design whose delay is above **{limit}** (at "
+               f"`spire db verify`, `insert` and `cost`)")
+    if objective not in CYCLE_OBJECTIVES and objective not in OBJECTIVE_TO_COST:
+        limited = f" The slot limits the delay: {rejects}." if rejects else ""
         return f"""
 ## Cost
 
-The slot names no cost; designs are compared by area and delay (`spire db show {slot_ref} --pareto`).
+The slot names no cost; designs are compared by area and delay (`spire db show {slot_ref} --pareto`).{limited}
 """
-    wording = COST_METRICS[OBJECTIVE_TO_COST[objective]].cost_description
-    if objective == "arp":
+    no_delay = objective in NO_DELAY_OBJECTIVES
+    wording = ("" if objective not in OBJECTIVE_TO_COST else
+               " In the words of RTLScout's task-level metric (there with OpenROAD's area and\nachieved delay; here "
+               f"see below): {COST_METRICS[OBJECTIVE_TO_COST[objective]].cost_description}")
+    if objective in MEAN_CYCLE_OBJECTIVES:
         cycles = ("the testbench's **mean cycles per run** (its `TB_RUNSTATS mean`, stored as "
                   "`testbench.cycles_mean`). A total over the runs (`TB_CYCLES` summed) ranks the same: it is the mean "
                   "times the number of runs.")
@@ -269,26 +278,36 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
         runs = _tb_checks(ver)
         cycles = ("the **longest run** the gate observes over the testbench's default run"
                   + (f" and {runs}" if runs else "") + ", stored as `worst_cycles.value`.")
+    if no_delay and rejects:
+        delay = (f"\nThe delay is not part of the cost, it is a limit: {rejects}, whatever its area and cycles. At or "
+                 f"below the limit a shorter delay gains nothing.\n")
+    elif no_delay:
+        delay = "\nThe delay is not part of the cost.\n"
+    else:
+        delay = f"\nThe slot also limits the delay: {rejects}, whatever its cost.\n" if rejects else ""
     where = (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count and "
-             f"the AIG depth (logic levels between registers), the `transistors` measurement system. The ranking: "
+             f"the AIG depth (the logic levels of the longest path between registers and ports), the `transistors` "
+             f"measurement system. The ranking: "
              f"`spire db show {slot_ref} --objective {objective} --metric transistors`.")
     unchecked = ("no proof" if arm == "lean" else "not the gate's other checks")
     claim = (" Its cycles are the `WORST_CYCLES` your design file declares, a claim until you prove it: a cost from a "
-             "bound you cannot prove is worth nothing." if arm == "lean" and objective == "warp" else "")
+             "bound you cannot prove is worth nothing."
+             if arm == "lean" and objective not in MEAN_CYCLE_OBJECTIVES else "")
     preview = (f"**The cost of a design before you submit it:** "
                f"`spire db cost work/<your_design>.py --slot {slot_ref}` prints, in seconds and without admitting anything, the design's area, delay and cycles, its "
                f"`{objective}` as the DB would compute it, and the best admitted design with `ratio_to_best` (below 1: "
                f"better than everything admitted). It runs the slot's testbench, since a design that fails it has no "
                f"cost, and {unchecked}.{claim}")
+    replaces = ("This section replaces the description's Cost section for this slot. "
+                if re.search(r"^#+ *Cost *$", description, re.M) else "")
     return f"""
 ## Cost
 
-This section replaces the description's Cost section for this slot. The DB ranks designs by `{objective}` =
-area × cycles × delay, lowest first. In the words of RTLScout's task-level metric (there with OpenROAD's area and
-achieved delay; here see below): {wording}
+{replaces}The DB ranks designs by `{objective}` =
+area × cycles{'' if no_delay else ' × delay'}, lowest first.{wording}
 
 The cycles are {cycles}
-
+{delay}
 {where} Designs the objective cannot be computed for are listed under `unmeasured`.
 
 {preview}
@@ -383,7 +402,7 @@ your submissions into the real library.
 ## Task (the slot's `description.md`, word for word)
 
 {task}
-{_cost_section(ver, arm, slot_ref)}
+{_cost_section(ver, arm, slot_ref, info.get("description") or "")}
 ## Interface (must match exactly, the module name `{top}` too: the testbench instantiates it)
 
 | port | dir | width | signedness |
