@@ -103,6 +103,7 @@ def _contract_slot(tmp_path, verification):
 
 def test_contract_slot_agents_md(tmp_path):
     from rtlscout.design_db_slot_run import _slot_info, contract_arm, render_slot_agents_md
+    from spire.design_db import DesignDBError
     adversary = {"name": "adversary", "args": ["-GENV=2"]}
     lean_c2 = {"method": "lean", "statement": "Spec.Correct <WORST_CYCLES> <Circuit>.machine", "objective": "warp",
                "testbench_checks": [{**adversary, "max_cycles": "<WORST_CYCLES>"}]}
@@ -145,6 +146,20 @@ def test_contract_slot_agents_md(tmp_path):
     assert "ranks designs by `wacp` =\narea × cycles, lowest first.\n" in md and "× delay" not in md
     assert "it is a limit: the gate rejects a design whose delay is above **12**" in md
     assert "a claim until you prove it" in md and "--objective wacp --metric transistors" in md
+    system = {**limited, "objective": "swacp",                                      # the design as a part of a system
+              "objective_constants": {"bound": 661, "slope": 17, "cap": 18, "area": {"transistors": 15498}}}
+    d, key = _contract_slot(tmp_path / "c6sys", system)
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "ranks designs by `swacp`, lowest first." in md and "area × cycles" not in md
+    assert "    swacp = (661 − 17 × (18 − cycles)) × (15498 + area)\n" in md
+    assert "661 when your design's cycles are 18, and 17 fewer for every cycle below that" in md
+    assert "by up to `17 × system_area / system_cycles` units of area" in md and "that is more than 398." in md
+    assert "it is a limit: the gate rejects a design whose delay is above **12**" in md
+    assert "a claim until you prove it" in md and "--objective swacp --metric transistors" in md
+    no_area = {**system, "objective_constants": {**system["objective_constants"], "area": {"aig": 9000}}}
+    d, key = _contract_slot(tmp_path / "c6aig", no_area)
+    with pytest.raises(DesignDBError, match="has no `transistors`"):
+        render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
     d, key = _contract_slot(tmp_path / "c6sim", {**sim_c3, "delay_limit": 12})
     md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
     assert "area × cycles × delay" in md and "The slot also limits the delay: the gate rejects" in md

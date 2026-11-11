@@ -247,9 +247,10 @@ def _tb_checks(ver: Dict[str, Any]) -> str:
 def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str) -> str:
     """How the slot ranks designs: its objective (in RTLScout's cost wording where it has one), the cycles per arm, the
     slot's delay limit, and area and delay from the gate's built-in `transistors` system (a technology such as asap7
-    is not scored in slot runs). When the slot's description has a Cost section of its own, this one says that it
-    replaces it."""
-    from spire.design_db.select import CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, NO_DELAY_OBJECTIVES
+    is not scored in slot runs). For `swacp` the formula with the slot's constants, and what a cycle is worth in
+    area. When the slot's description has a Cost section of its own, this one says that it replaces it."""
+    from spire.design_db.select import (CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, NO_DELAY_OBJECTIVES,
+                                        SYSTEM_OBJECTIVES)
     from rtlscout.cost import COST_METRICS
     from rtlscout.design_db_fill import OBJECTIVE_TO_COST
     objective, limit = ver.get("objective"), ver.get("delay_limit")
@@ -263,6 +264,26 @@ def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str
 The slot names no cost; designs are compared by area and delay (`spire db show {slot_ref} --pareto`).{limited}
 """
     no_delay = objective in NO_DELAY_OBJECTIVES
+    if objective in SYSTEM_OBJECTIVES:
+        k = ver["objective_constants"]
+        rest = k["area"].get("transistors")
+        if rest is None:
+            raise DesignDBError(f"slot objective {objective!r}: `objective_constants.area` has no `transistors`, the "
+                                "measurement system slot runs rank by")
+        ranks = (f"The DB ranks designs by `{objective}`, lowest first. Your design is one part of a fixed system, "
+                 f"and `{objective}` is the cost of that system:\n\n"
+                 f"    {objective} = ({k['bound']} − {k['slope']} × ({k['cap']} − cycles)) × ({rest} + area)\n\n"
+                 f"The first factor is the system's worst-case cycles: {k['bound']} when your design's cycles are "
+                 f"{k['cap']}, and {k['slope']} fewer for every cycle below that. The second is the system's area: "
+                 f"{rest} for the rest of the system plus your design's. `spire db cost` and the ranking print the "
+                 f"two factors as `system_cycles` and `system_area`.\n\n"
+                 f"So a cycle is worth area. A design with one cycle less costs less even when it is larger, by up "
+                 f"to `{k['slope']} × system_area / system_cycles` units of area (the two factors of the design you "
+                 f"start from). For every design with at most {k['cap']} cycles that is more than "
+                 f"{int(k['slope'] * rest // k['bound'])}.")
+    else:
+        ranks = (f"The DB ranks designs by `{objective}` =\narea × cycles{'' if no_delay else ' × delay'}, lowest "
+                 f"first.")
     wording = ("" if objective not in OBJECTIVE_TO_COST else
                " In the words of RTLScout's task-level metric (there with OpenROAD's area and\nachieved delay; here "
                f"see below): {COST_METRICS[OBJECTIVE_TO_COST[objective]].cost_description}")
@@ -303,8 +324,7 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
     return f"""
 ## Cost
 
-{replaces}The DB ranks designs by `{objective}` =
-area × cycles{'' if no_delay else ' × delay'}, lowest first.{wording}
+{replaces}{ranks}{wording}
 
 The cycles are {cycles}
 {delay}
