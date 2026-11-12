@@ -207,8 +207,9 @@ def _compute_block(resources: Optional[Dict[str, Any]]) -> str:
 
 This run is confined to **{resources['cpus']:g} CPU cores and {resources['memory']} of RAM** (a container quota;
 `nproc` still reports the host's cores, so do not size parallel work from it) for **{resources['wall_clock_min']:g}
-minutes** of wall clock (`./remaining_time`). Gate checks (`spire db verify`/`insert`, `lake build`) are
-single-threaded; independent builds, simulations or evaluations may run in parallel within this budget.
+minutes** of wall clock (`./remaining_time`). A Lean build (`lake build`, and the proof check inside
+`spire db verify`/`insert`) is multi-threaded and can use the whole quota, while simulations and evaluations use one
+core each.
 """
 
 
