@@ -165,6 +165,23 @@ def test_contract_slot_agents_md(tmp_path):
     assert "area × cycles × delay" in md and "The slot also limits the delay: the gate rejects" in md
 
 
+    asap7 = {"name": "area", "technology": "asap7", "target_delay": 500}             # area and delay from RTLScout
+    tech = {**system, "delay_limit": 431, "rtlscout_metric": asap7,
+            "objective_constants": {**system["objective_constants"], "area": {"transistors": 15498, "asap7": 334.76}}}
+    d, key = _contract_slot(tmp_path / "c6tech", tech)
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "    swacp = (661 − 17 × (18 − cycles)) × (334.76 + area)\n" in md and "15498" not in md
+    assert ("the gate rejects a design whose delay is above **431 ps** (at `spire db cost` and `insert`; "
+            "`spire db verify` does not measure the delay)") in md
+    assert "with RTLScout's cost `area` (`target_delay` 500, `technology` asap7)" in md
+    assert "--objective swacp --metric asap7" in md and "built-in estimates" not in md
+    d, key = _contract_slot(tmp_path / "c6sky", {**limited, "rtlscout_metric": {"name": "sky130_adp"}})
+    md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    assert "with RTLScout's cost `sky130_adp`, the same" in md and "--objective wacp --metric sky130_adp" in md
+    d, key = _contract_slot(tmp_path / "c6none", {**tech, "objective_constants": system["objective_constants"]})
+    with pytest.raises(DesignDBError, match="has no `asap7`"):
+        render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+
 @requires_lean
 def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
     from rtlscout.design_db_slot_run import run_slot_agent

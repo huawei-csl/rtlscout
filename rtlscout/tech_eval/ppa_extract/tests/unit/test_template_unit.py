@@ -47,3 +47,11 @@ def test_get_fa_ha_inference_cmds_modes(monkeypatch: pytest.MonkeyPatch) -> None
     with pytest.raises(ValueError, match="use_fa_ha_inference"):
         template.get_fa_ha_inference_cmds("full")
 
+
+def test_get_keep_registers_cmds() -> None:
+    from spire.helpers import KEEP_REGISTERS_PASSES
+    assert template.get_keep_registers_cmds(False, "top") == "# keep_registers disabled"
+    cmds = template.get_keep_registers_cmds(True, "top").split("\n")
+    assert cmds == ["hierarchy -check -top top", *KEEP_REGISTERS_PASSES]
+    assert "{keep_registers_cmds}" in template.yosys_script_template.split("synth -flatten")[0]
+

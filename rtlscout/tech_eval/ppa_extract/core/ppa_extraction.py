@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Type, U
 from rtlscout.tech_eval.ppa_extract.core.template import (
     abc_constr,
     get_fa_ha_inference_cmds,
+    get_keep_registers_cmds,
     get_tech_config,
     lef_paths_subst,
     lib_paths_subst,
@@ -328,6 +329,7 @@ def get_ppa(
     data_files: Optional[Sequence[Union[str, "os.PathLike[str]"]]] = None,
     run_in_worker_path: bool = False,
     technology: str = "asap7",
+    keep_registers: bool = False,  # keep every register as written: `synth` merges no duplicated one
 ):
     
     # Resolve technology config (overrides module-level defaults when not asap7)
@@ -396,6 +398,7 @@ def get_ppa(
         netlist_path=netlist_path,
         top_module_name=top_module_name,
         fa_ha_inference_cmds=fa_ha_inference_cmds,
+        keep_registers_cmds=get_keep_registers_cmds(keep_registers, top_module_name),
     )
     with open(yosys_script_path, "w") as f:
         f.write(yosys_script)

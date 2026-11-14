@@ -6,18 +6,46 @@ unlocking ``pick_design(..., metric="asap7")``. This backs the ``design-db-score
 the OpenCode skills flow (via ``python -m rtlscout.containers db-score``); the non-agentic campaign filler
 lives separately in ``rtlscout.design_db_fill``.
 
-Direction note: RTLScout imports Spire (this module imports ``spire.design_db``); Spire never
-imports RTLScout back.
+``measure_design`` is the measurement of one design file, shared by ``score_designs`` and by Spire's insert
+gate for a contract slot whose metadata sets ``rtlscout_metric``.
+
+Direction note: RTLScout imports Spire (this module imports ``spire.design_db``); Spire imports RTLScout back in
+one place only, and only for a slot with ``rtlscout_metric``: its gate calls ``measure_design`` here.
 """
 from __future__ import annotations
 
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from spire.design_db import DesignDB, DesignDBError
 from spire.design_db.verify_sim import _top_module_name
+
+
+def measure_design(design_v: Path, *, name: str = "area", run_netlist_sim: bool = False,
+                   **params: Any) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Measure one design file with a cost metric: ``make_cost_metric(name, **params)`` (``technology``,
+    ``target_delay``, ``keep_registers``, …; its defaults for what is not given) evaluated on a copy of
+    ``design_v``. Returns ``(values, stats)``: the axes ``area`` / ``delay`` / ``adp`` / ``edap`` the metric reports,
+    and its raw stats. Raises ``DesignDBError`` when the evaluation fails."""
+    from rtlscout.cost import make_cost_metric
+    metric = make_cost_metric(name, run_netlist_sim=run_netlist_sim, **params)
+    with tempfile.TemporaryDirectory(prefix="db_score_") as td:
+        w = Path(td)
+        shutil.copyfile(design_v, w / "design.v")
+        top = _top_module_name(Path(design_v).read_text())
+        cost = metric.evaluate(w, top_module=top, design_file=w / "design.v")
+    if not cost.ok:
+        raise DesignDBError(getattr(cost, "error", "") or "cost evaluation failed")
+    stats = dict(cost.stats or {})
+    values = {"area": stats.get("area"),
+              "delay": stats.get("delay", stats.get("delay_ps", stats.get("runtime"))),
+              "adp": stats.get("adp", stats.get("area_delay_product")),
+              "edap": stats.get("access_area_runtime_product", stats.get("edap"))}
+    if values["adp"] is None and values["area"] is not None and values["delay"] is not None:
+        values["adp"] = values["area"] * values["delay"]
+    return {k: v for k, v in values.items() if v is not None}, stats
 
 
 def score_designs(spec_keys: Optional[Sequence[str]] = None, *, db: Optional[Any] = None,
@@ -34,9 +62,6 @@ def score_designs(spec_keys: Optional[Sequence[str]] = None, *, db: Optional[Any
     slots. ``dry_run`` runs the same cost flow but **writes nothing** — the measured values are
     only returned (report ``measured``), for looking at numbers without committing them.
     """
-    from rtlscout.cost import make_cost_metric
-    metric = make_cost_metric("area", target_delay=target_delay, technology=technology,
-                              run_netlist_sim=run_netlist_sim)
     from spire.design_db import annotate
     d = DesignDB.open(db)
     keys = list(spec_keys) if spec_keys else \
@@ -68,22 +93,12 @@ def score_designs(spec_keys: Optional[Sequence[str]] = None, *, db: Optional[Any
             if not design_v.exists():
                 failed.append(f"{design_id}: design.v missing")
                 continue
-            with tempfile.TemporaryDirectory(prefix="db_score_") as td:
-                w = Path(td)
-                shutil.copyfile(design_v, w / "design.v")
-                top = _top_module_name(design_v.read_text())
-                cost = metric.evaluate(w, top_module=top, design_file=w / "design.v")
-            if not cost.ok:
-                failed.append(f"{design_id}: {getattr(cost, 'error', 'cost evaluation failed')}")
+            try:
+                values, stats = measure_design(design_v, name="area", technology=technology,
+                                               target_delay=target_delay, run_netlist_sim=run_netlist_sim)
+            except DesignDBError as exc:
+                failed.append(f"{design_id}: {exc}")
                 continue
-            stats = dict(cost.stats or {})
-            values = {"area": stats.get("area"),
-                      "delay": stats.get("delay", stats.get("runtime")),
-                      "adp": stats.get("adp", stats.get("area_delay_product")),
-                      "edap": stats.get("access_area_runtime_product", stats.get("edap"))}
-            if values["adp"] is None and values["area"] is not None and values["delay"] is not None:
-                values["adp"] = values["area"] * values["delay"]
-            values = {k: v for k, v in values.items() if v is not None}
             measured[design_id] = values
             if not dry_run:
                 # spire owns the write (metrics.json + index mirror, schema, reserved-name guard)

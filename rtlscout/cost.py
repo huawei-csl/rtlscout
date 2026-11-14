@@ -1177,7 +1177,7 @@ def _tb_output_parser(output: str) -> None:
 
 def _ppa_worker(rtl_paths, target_delay, worker_path, top_module, result_queue,
                 tb_path=None, data_files=None, technology="asap7",
-                use_vcd_for_power=False):
+                use_vcd_for_power=False, keep_registers=False):
     """Run get_ppa() in a subprocess; put ('ok', ppa) or ('error', msg) in result_queue."""
     # Become a process-group leader so a timeout can kill the whole tool tree;
     # terminating just this worker orphans yosys/abc/OpenROAD children for hours.
@@ -1201,6 +1201,7 @@ def _ppa_worker(rtl_paths, target_delay, worker_path, top_module, result_queue,
             technology=technology,
             save_vcd=use_vcd_for_power,
             use_vcd_for_power=use_vcd_for_power,
+            keep_registers=keep_registers,
         )
         result_queue.put(("ok", ppa))
     except Exception as e:
@@ -1219,7 +1220,7 @@ class PPACost(CostMetric):
 
     def __init__(self, target_delay: float = 500.0, ppa_timeout: Optional[int] = None,
                  technology: str = "asap7", run_netlist_sim: bool = True,
-                 use_vcd_for_power: bool = False):
+                 use_vcd_for_power: bool = False, keep_registers: bool = False):
         self.target_delay = target_delay
         # defaults suits small/medium designs; override via RTLSCOUT_PPA_TIMEOUT for heavy ones.
         if ppa_timeout is None:
@@ -1238,6 +1239,10 @@ class PPACost(CostMetric):
         if use_vcd_for_power and not run_netlist_sim:
             raise ValueError("use_vcd_for_power requires run_netlist_sim=True")
         self.use_vcd_for_power = use_vcd_for_power
+        # When True, synthesis keeps every register as written, so a duplicated
+        # register (a redundant copy that guards against an upset) is counted
+        # and not merged. Same passes as Spire's `keep_registers`.
+        self.keep_registers = keep_registers
 
     @property
     def metric_name(self) -> str:
@@ -1282,7 +1287,8 @@ class PPACost(CostMetric):
                       top_module or "top", result_queue),
                 kwargs={"tb_path": tb_path, "data_files": data_files or None,
                         "technology": self.technology,
-                        "use_vcd_for_power": self.use_vcd_for_power},
+                        "use_vcd_for_power": self.use_vcd_for_power,
+                        "keep_registers": self.keep_registers},
             )
             proc.start()
             # Drain the queue WHILE waiting: a result bigger than the pipe buffer
@@ -1801,7 +1807,8 @@ COST_METRICS = {
 def make_cost_metric(name: str, target_delay: float = 500.0,
                      technology: str = "asap7",
                      run_netlist_sim: bool = True,
-                     energy_exp: float = 1.0) -> CostMetric:
+                     energy_exp: float = 1.0,
+                     keep_registers: bool = False) -> CostMetric:
     """Create a CostMetric by name.
 
     Args:
@@ -1817,7 +1824,13 @@ def make_cost_metric(name: str, target_delay: float = 500.0,
             'energy_area_runtime_product' metrics — the exponent k in
             accesses**k × runtime × area. k=1 is balanced, k>1 weights
             data-movement (reuse) harder, k=0 reduces to plain area_runtime_product. Ignored by other metrics.
+        keep_registers: Keep every register of the design as written through
+            synthesis (a duplicated one is not merged). PPA metrics only; any
+            other metric raises, since its flow would merge them unnoticed.
     """
+    if keep_registers and name in COST_METRICS and not issubclass(COST_METRICS[name], PPACost):
+        raise ValueError(f"Cost metric {name!r} cannot keep registers; the PPA metrics can: "
+                         f"{sorted(n for n, c in COST_METRICS.items() if issubclass(c, PPACost))}")
     if name == "transistors":
         return YosysTransistorCost()
     if name == "sky130_adp":
@@ -1852,13 +1865,15 @@ def make_cost_metric(name: str, target_delay: float = 500.0,
         return AccessCost()  # sim-only; no synthesis, no target_delay
     if name == "energy":
         return PPAEnergyCost(target_delay=target_delay, technology=technology,
-                             run_netlist_sim=run_netlist_sim)
+                             run_netlist_sim=run_netlist_sim, keep_registers=keep_registers)
     if name == "access_area_runtime_product":
         return AccessAreaRuntimeProductCost(target_delay=target_delay, technology=technology,
-                                            run_netlist_sim=run_netlist_sim, energy_exp=energy_exp)
+                                            run_netlist_sim=run_netlist_sim, energy_exp=energy_exp,
+                                            keep_registers=keep_registers)
     if name == "energy_area_runtime_product":
         return EnergyAreaRuntimeProductCost(target_delay=target_delay, technology=technology,
-                                            run_netlist_sim=run_netlist_sim, energy_exp=energy_exp)
+                                            run_netlist_sim=run_netlist_sim, energy_exp=energy_exp,
+                                            keep_registers=keep_registers)
     # runtime / (worst_)area_runtime_product subclass PPACost and fall through to the PPA constructor
     # below so they receive target_delay / technology.
     cls = COST_METRICS.get(name)
@@ -1866,4 +1881,4 @@ def make_cost_metric(name: str, target_delay: float = 500.0,
         raise ValueError(f"Unknown cost metric: {name!r}. "
                          f"Choose from: {sorted(COST_METRICS)}")
     return cls(target_delay=target_delay, technology=technology,
-               run_netlist_sim=run_netlist_sim)
+               run_netlist_sim=run_netlist_sim, keep_registers=keep_registers)

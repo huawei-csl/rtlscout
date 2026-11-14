@@ -13,7 +13,7 @@ from spire.component import Netlist
 from spire.design_db import register_slot, seed_original, pick_design
 from spire.design_db.store import DB_ENV, VERSION_DIR
 
-from rtlscout.design_db_score import score_designs
+from rtlscout.design_db_score import measure_design, score_designs
 
 
 @pytest.fixture
@@ -65,3 +65,33 @@ def test_db_score_asap7(db):
     scoped = score_designs([key], technology="asap7", run_netlist_sim=False,
                            designs=[design_id[:12]], force=True)
     assert scoped["scored"] == 1 and list(scoped["measured"]) == [design_id]
+
+
+def test_keep_registers_is_for_the_ppa_costs():
+    """A slot's `keep_registers` reaches the PPA costs; a cost whose flow would merge a duplicated register
+    refuses it."""
+    from rtlscout.cost import make_cost_metric
+    assert make_cost_metric("area", keep_registers=True).keep_registers is True
+    assert make_cost_metric("worst_area_runtime_product", keep_registers=True).keep_registers is True
+    assert make_cost_metric("area").keep_registers is False
+    with pytest.raises(ValueError, match="'sky130_adp' cannot keep registers"):
+        make_cost_metric("sky130_adp", keep_registers=True)
+
+
+DUPLICATED = """
+module top(input clk, input [7:0] a, output [7:0] y, output err);
+  reg [7:0] r, r_c;
+  always @(posedge clk) begin r <= a; r_c <= a; end
+  assign y = r;
+  assign err = r != r_c;
+endmodule
+"""
+
+
+@requires_openroad
+def test_measure_design_keeps_duplicated_registers(tmp_path):
+    design_v = tmp_path / "design.v"
+    design_v.write_text(DUPLICATED)
+    plain, _ = measure_design(design_v, technology="asap7")
+    kept, _ = measure_design(design_v, technology="asap7", keep_registers=True)
+    assert kept["area"] > 1.9 * plain["area"]                           # 16 flops and the comparison, not 8 flops

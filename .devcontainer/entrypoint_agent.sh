@@ -18,8 +18,10 @@ BIN=$(mktemp -d /tmp/agentbin.XXXXXX)
 cat > "$BIN/spire" <<'EOF'
 #!/bin/bash
 # exact console-script semantics: `spire db verify ...` etc. (python -m spire.design_db would
-# prepend its own "db", double-dispatching agent commands)
-exec python3 -c 'import sys; from spire.design_db.cli import main; sys.exit(main(sys.argv[1:]))' "$@"
+# prepend its own "db", double-dispatching agent commands). The repo itself is on the path of this
+# command only: the gate of a slot with an `rtlscout_metric` measures designs with RTLScout's costs.
+PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$RTLSCOUT_REPO" \
+    exec python3 -c 'import sys; from spire.design_db.cli import main; sys.exit(main(sys.argv[1:]))' "$@"
 EOF
 chmod 755 "$BIN/spire"
 

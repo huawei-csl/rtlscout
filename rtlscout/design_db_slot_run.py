@@ -247,16 +247,21 @@ def _tb_checks(ver: Dict[str, Any]) -> str:
 
 def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str) -> str:
     """How the slot ranks designs: its objective (in RTLScout's cost wording where it has one), the cycles per arm, the
-    slot's delay limit, and area and delay from the gate's built-in `transistors` system (a technology such as asap7
-    is not scored in slot runs). For `swacp` the formula with the slot's constants, and what a cycle is worth in
-    area. When the slot's description has a Cost section of its own, this one says that it replaces it."""
+    slot's delay limit, and area and delay from the gate's built-in `transistors` system, or from the slot's
+    `rtlscout_metric` when it has one (the gate then measures every design with that RTLScout cost). For `swacp` the
+    formula with the slot's constants, and what a cycle is worth in area. When the slot's description has a Cost
+    section of its own, this one says that it replaces it."""
+    from spire.design_db.annotate import rtlscout_system
     from spire.design_db.select import (CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, NO_DELAY_OBJECTIVES,
                                         SYSTEM_OBJECTIVES)
     from rtlscout.cost import COST_METRICS
     from rtlscout.design_db_fill import OBJECTIVE_TO_COST
-    objective, limit = ver.get("objective"), ver.get("delay_limit")
-    rejects = ("" if limit is None else f"the gate rejects a design whose delay is above **{limit}** (at "
-               f"`spire db verify`, `insert` and `cost`)")
+    objective, limit, setting = ver.get("objective"), ver.get("delay_limit"), ver.get("rtlscout_metric")
+    system = rtlscout_system(setting) if setting else "transistors"
+    checked = ("at `spire db cost` and `insert`; `spire db verify` does not measure the delay" if setting else
+               "at `spire db verify`, `insert` and `cost`")
+    rejects = ("" if limit is None else f"the gate rejects a design whose delay is above **{limit}"
+               f"{' ps' if setting else ''}** ({checked})")
     if objective not in CYCLE_OBJECTIVES and objective not in OBJECTIVE_TO_COST:
         limited = f" The slot limits the delay: {rejects}." if rejects else ""
         return f"""
@@ -267,10 +272,10 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
     no_delay = objective in NO_DELAY_OBJECTIVES
     if objective in SYSTEM_OBJECTIVES:
         k = ver["objective_constants"]
-        rest = k["area"].get("transistors")
+        rest = k["area"].get(system)
         if rest is None:
-            raise DesignDBError(f"slot objective {objective!r}: `objective_constants.area` has no `transistors`, the "
-                                "measurement system slot runs rank by")
+            raise DesignDBError(f"slot objective {objective!r}: `objective_constants.area` has no `{system}`, the "
+                                "measurement system the slot's runs rank by")
         ranks = (f"The DB ranks designs by `{objective}`, lowest first. Your design is one part of a fixed system, "
                  f"and `{objective}` is the cost of that system:\n\n"
                  f"    {objective} = ({k['bound']} − {k['slope']} × ({k['cap']} − cycles)) × ({rest} + area)\n\n"
@@ -307,10 +312,18 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
         delay = "\nThe delay is not part of the cost.\n"
     else:
         delay = f"\nThe slot also limits the delay: {rejects}, whatever its cost.\n" if rejects else ""
-    where = (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count and "
-             f"the AIG depth (the logic levels of the longest path between registers and ports), the `transistors` "
-             f"measurement system. The ranking: "
-             f"`spire db show {slot_ref} --objective {objective} --metric transistors`.")
+    if setting:
+        args = ", ".join(f"`{k}` {v}" for k, v in setting.items() if k != "name")
+        where = (f"Area and delay are measured by the gate with RTLScout's cost `{setting['name']}`"
+                 f"{f' ({args})' if args else ''}, the same for every design: synthesis to the technology's cells, "
+                 f"the delay in ps on the longest path between registers and ports. They are the `{system}` "
+                 f"measurement system. The ranking: "
+                 f"`spire db show {slot_ref} --objective {objective} --metric {system}`.")
+    else:
+        where = (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count "
+                 f"and the AIG depth (the logic levels of the longest path between registers and ports), the "
+                 f"`transistors` measurement system. The ranking: "
+                 f"`spire db show {slot_ref} --objective {objective} --metric transistors`.")
     unchecked = ("no proof" if arm == "lean" else "not the gate's other checks")
     claim = (" Its cycles are the `WORST_CYCLES` your design file declares, a claim until you prove it: a cost from a "
              "bound you cannot prove is worth nothing."
