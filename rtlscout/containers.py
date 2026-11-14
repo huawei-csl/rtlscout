@@ -148,6 +148,9 @@ def main(argv=None) -> int:
     f.add_argument("--agent-memory", default=None,
                    help="[direct, orchestrated] Docker memory limit of the agent and judge containers, e.g. 16g "
                         "(default 8g)")
+    f.add_argument("--reference-db", default=None, metavar="DB",
+                   help="[direct, contract slots] another run's Design DB with the same slot, copied into the "
+                        "workspace as reference/<run>/db and named in AGENTS.md")
 
     s = sub.add_parser("db-score", help="measure per-technology PPA on stored designs and "
                                         "annotate the DB (or --dry-run to just print numbers)")
@@ -187,7 +190,8 @@ def main(argv=None) -> int:
                                total_runs=args.runs, max_steps=args.max_steps, language=args.language,
                                keep_runs=args.keep_runs, wall_clock_min=args.wall_clock_min, source=args.source,
                                work_root=Path(args.work_root) if args.work_root else None, opencode_bin=args.opencode,
-                               mode=args.mode, agent_cpus=args.agent_cpus, agent_memory=args.agent_memory)
+                               mode=args.mode, agent_cpus=args.agent_cpus, agent_memory=args.agent_memory,
+                               reference_db=args.reference_db)
         except DesignDBError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

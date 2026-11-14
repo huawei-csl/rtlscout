@@ -59,6 +59,7 @@ class SlotRunReport:
     admitted: List[str] = field(default_factory=list)          # IDs promoted into the real DB
     audit: Dict[str, Dict[str, str]] = field(default_factory=dict)  # promotion verdicts
     modules: Dict[str, Dict[str, str]] = field(default_factory=dict)  # Lean library modules, promoted before designs
+    reference_db: Optional[str] = None                          # another run's DB copied into the workspace
     resources: Optional[Dict[str, Any]] = None                  # enforced agent envelope (orchestrated mode)
     nudge_rounds: int = 0                                       # continuation turns after an early hand-back
     stop_reason: Optional[str] = None                           # timeout | completed | error (agent phase)
@@ -113,11 +114,16 @@ def _slot_info(d: DesignDB, spec_key: str) -> Dict[str, Any]:
 
 
 def render_slot_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path,
-                          resources: Optional[Dict[str, Any]] = None) -> str:
-    """`resources` = the enforced envelope ({cpus, memory, wall_clock_min}); None when nothing is enforced."""
+                          resources: Optional[Dict[str, Any]] = None,
+                          reference: Optional[Dict[str, Any]] = None) -> str:
+    """`resources` = the enforced envelope ({cpus, memory, wall_clock_min}); None when nothing is enforced.
+    `reference` = another run's DB copied into the workspace (`_copy_reference_db`); contract slots only."""
     spec, ver = info["spec"], info["verification"]
     if contract_arm(ver):
-        return render_contract_agents_md(info, spec_key, source=source, db_root=db_root, resources=resources)
+        return render_contract_agents_md(info, spec_key, source=source, db_root=db_root, resources=resources,
+                                         reference=reference)
+    if reference:
+        raise DesignDBError("a reference DB is supported for contract slots only")
     slot_ref = info["name"] or spec_key
     ports = "\n".join(f"| `{p['name']}` | {p['dir']} | {p['width']} | {'signed' if p['signed'] else 'unsigned'} |"
                       for p in spec["ports"])
@@ -349,8 +355,37 @@ The cycles are {cycles}
 """
 
 
+def _reference_block(reference: Optional[Dict[str, Any]], ver: Dict[str, Any], spec_key: str) -> str:
+    """The section on another run's Design DB in the workspace: where it is, which settings of its slot differ from
+    this one (the gate's method and what ranks designs; the rest of verification.json follows from the method), and
+    how to read it."""
+    if not reference:
+        return ""
+    from spire.design_db.annotate import rtlscout_system
+    theirs, path = reference["verification"], reference["path"]
+    diff = [k for k in REFERENCE_SETTINGS if theirs.get(k) != ver.get(k)]
+    differs = ("It differs from this slot only in `verification.json`: " + "; ".join(
+        f'`"{k}": {json.dumps(theirs.get(k))}` there, `"{k}": {json.dumps(ver.get(k))}` here' for k in diff) + "."
+        if diff else "Its `verification.json` has this slot's method and ranking.")
+    setting = theirs.get("rtlscout_metric")
+    show = (f"spire db show {reference['name'] or spec_key} --db {path} --objective {theirs.get('objective')} "
+            f"--metric {rtlscout_system(setting) if setting else 'transistors'}")
+    use = ("Its best designs score far better on the objective than this slot's starting point. Carry their ideas over "
+           "and prove them,\neven if that means writing a proof from scratch: the potential reward towards the "
+           "objective is high. Staying\nclose to the starting point and reusing its proof yields far lower "
+           "improvements.\n" if ver.get("method") == "lean" else "You may use its designs as inspiration.\n")
+    return f"""
+## Reference: another run's Design DB
+
+`{path}` is a copy of the Design DB of another run on this slot (`{reference['run']}`). {differs}
+{use}Inspect the reference DB with `--db`, e.g. `{show}`; each design's `design.py` and `metrics.json` are under
+`{path}/v1/{spec_key}/designs/<id>/`.
+"""
+
+
 def render_contract_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path,
-                              resources: Optional[Dict[str, Any]] = None) -> str:
+                              resources: Optional[Dict[str, Any]] = None,
+                              reference: Optional[Dict[str, Any]] = None) -> str:
     """AGENTS.md for a contract slot: the task word for word from the slot's `description.md`, the slot's cost, and
     the arm's gate (a proof of the statement, or the slot's own testbench and checks)."""
     spec, ver = info["spec"], info["verification"]
@@ -462,7 +497,7 @@ in `work/`, any name: every command takes its path (shown as `work/<your_design>
 `spire db insert work/<your_design>.py --slot {slot_ref} --source {source}`. Judge by what the DB reports
 (`spire db show {slot_ref} --objective …`), never by your own estimate. Skills are in `.opencode/skills/`
 (`design-db-contract-proof`, `design-db-inspect`, …).
-{gate_block}{_compute_block(resources)}
+{_reference_block(reference, ver, spec_key)}{gate_block}{_compute_block(resources)}
 ## Rules
 
 - Work only under `work/` (create it). **Never write into the candidate DB by hand** — use
@@ -491,6 +526,26 @@ def render_slot_opencode_config(model_arg: str, yolo: bool) -> Dict[str, Any]:
             "agent": {"rtl": {"description": "Design-DB slot optimization agent (non-interactive).", "mode": "primary",
                               "model": model_arg, "permission": perms,
                               "tools": {"write": True, "edit": True, "bash": True, "read": True}}}}
+
+
+REFERENCE_SETTINGS = ("method", "objective", "objective_constants", "delay_limit", "rtlscout_metric", "keep_registers")
+
+
+def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, Any]:
+    """Copy another run's Design DB that has this slot into `workspace/reference/<run>/db`, for the agent to read
+    (a slot's compiled Lean files, `lean/build/`, are left out). Returns what the prompt says about it."""
+    src = Path(root).resolve()
+    ref = DesignDB(src)
+    ver = ref.read_json(ref.slot_dir(spec_key) / "verification.json", None) if src.is_dir() else None
+    if ver is None:
+        raise DesignDBError(f"reference DB {src} has no frozen slot {spec_key[:12]}…")
+    run = src.parent.name if src.name == "db" else src.name
+    rel = Path("reference") / run / "db"
+    shutil.copytree(src, workspace / rel,
+                    ignore=lambda d, names: ["build"] if Path(d).name == "lean" and "build" in names else [])
+    names = [n for n, e in ref.read_json(ref.manifest_path, {"slots": {}}).get("slots", {}).items()
+             if e.get("spec_key") == spec_key]
+    return {"run": run, "path": str(rel), "verification": ver, "name": names[0] if names else None, "source": str(src)}
 
 
 def _copy_slot_db(real: DesignDB, spec_key: str, root: Path) -> DesignDB:
@@ -721,11 +776,12 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
                    source: str = "agent:rtl-slot", work_root: Optional[Path] = None,
                    opencode_bin: str = "opencode", kickoff: Optional[str] = None,
                    mode: str = "single-container", agent_cpus: Optional[float] = None,
-                   agent_memory: Optional[str] = None) -> SlotRunReport:
+                   agent_memory: Optional[str] = None, reference_db: Optional[Any] = None) -> SlotRunReport:
     """Run one agent against a disposable slot DB, then promote candidates through the real gate.
     `agent_cpus` / `agent_memory` set the Docker quota of the agent container and of the judge containers that
     re-run the gate at promotion (orchestrated mode; defaults 4 / 8g); the enforced envelope is written into the
-    agent's AGENTS.md and the run report."""
+    agent's AGENTS.md and the run report. `reference_db`: another run's Design DB with the same slot, copied into the
+    workspace as `reference/<run>/db` and named in AGENTS.md."""
     from rtlscout.agent_backend import RunLimits
     from rtlscout.sandbox import LocalSandbox, SandboxSpec, make_agent_sandbox, make_judge_sandbox
 
@@ -750,8 +806,9 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     elif limits:
         print(f"warning: --agent-cpus/--agent-memory are enforced only in orchestrated mode; ignored ({limits})",
               file=sys.stderr)
+    reference = _copy_reference_db(reference_db, spec_key, workspace) if reference_db is not None else None
     (workspace / "AGENTS.md").write_text(render_slot_agents_md(
-        info, spec_key, source=source, db_root=candidate_db.root, resources=resources))
+        info, spec_key, source=source, db_root=candidate_db.root, resources=resources, reference=reference))
     # Orchestrated containers self-provision from the mounted repo (entrypoint_agent.sh installs
     # the submodule-pinned spire into the image venv at start); the Lean toolchain rides in as a
     # read-only mount of the host's ELAN_HOME until the image bakes it (handover stage 5).
@@ -851,7 +908,7 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     report = SlotRunReport(spec_key=spec_key, name=info["name"], method=info["verification"].get("method"), model=model,
                            workdir=str(workdir), returncode=res.returncode, timed_out=res.timed_out,
                            duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit, modules=modules,
-                           resources=resources,
+                           reference_db=reference["source"] if reference else None, resources=resources,
                            nudge_rounds=nudges, stop_reason=stop_reason, agent_s=agent_s, summary_turn=summary_ok,
                            session_json_saved=session_saved, usage=_usage_from_events("\n".join(transcript)))
     (workdir / "slot_run_report.json").write_text(json.dumps(report.to_dict(), indent=2))

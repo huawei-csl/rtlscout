@@ -122,6 +122,16 @@ def test_contract_slot_agents_md(tmp_path):
     assert "### `core`: a task" in md and "#### Cost" in md                         # the task, headings nested
     assert "design-db-contract-proof" in md and "Declare `WORST_CYCLES = <int>` at module level" in md
     assert "`design-db-booth-heap`" in md and "carried into the real library ahead of your designs" in md
+    assert "## Reference" not in md
+    ref = {"run": "sim_run", "path": "reference/sim_run/db", "name": "accel", "source": "/runs/sim_run/db",
+           "verification": {"method": "testbench", "objective": "warp", "testbench_checks": [adversary]}}
+    md = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), reference=ref)
+    assert ("`reference/sim_run/db` is a copy of the Design DB of another run on this slot (`sim_run`). It differs "
+            'from this slot only in `verification.json`: `"method": "testbench"` there, `"method": "lean"` here.') in md
+    assert ("Carry their ideas over and prove them,\neven if that means writing a proof from scratch" in md
+            and "far lower improvements" in md and "inspiration" not in md)                # the push: Lean slots only
+    assert "`spire db show accel --db reference/sim_run/db --objective warp --metric transistors`" in md
+    assert md.index("## Reference") < md.index("## This slot is Lean-gated")
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
     assert "worst_area_runtime_product = area × worst-case cycles" in md
     assert "declare in your design file and prove" in md
@@ -221,6 +231,31 @@ def test_promotion_rejects_candidate_without_source(tmp_path):
                                             provenance="agent:rtl-slot")
     assert not admitted and not real.derive_index(key)
     assert audit[rogue.name]["verdict"] == "FAIL"
+
+
+def test_reference_db_copied_into_workspace(tmp_path):
+    """Another run's DB with the same slot is copied whole into reference/<run>/db, without compiled Lean files; a DB
+    without the slot, or no DB at all, is refused (and not created)."""
+    from rtlscout.design_db_slot_run import _copy_reference_db
+    from spire.design_db import DesignDBError
+    d, key = _contract_slot(tmp_path / "sim_run", {"method": "testbench", "objective": "warp"})
+    (d.slot_dir(key) / "designs" / "agent:x:0123456789").mkdir()
+    (d.slot_dir(key) / "designs" / "agent:x:0123456789" / "design.py").write_text("def build(): pass\n")
+    (d.slot_dir(key) / "lean" / "build").mkdir(parents=True)
+    (d.slot_dir(key) / "lean" / "Spec.lean").write_text("-- spec\n")
+    ws = tmp_path / "ws"
+    ref = _copy_reference_db(d.root, key, ws)
+    copy = ws / "reference" / "sim_run" / "db"
+    assert ref["run"] == "sim_run" and ref["path"] == "reference/sim_run/db" and ref["name"] == "accel"
+    assert ref["verification"]["method"] == "testbench" and ref["source"] == str(Path(d.root).resolve())
+    assert (copy / "v1" / key / "designs" / "agent:x:0123456789" / "design.py").is_file()
+    assert (copy / "v1" / key / "lean" / "Spec.lean").is_file() and not (copy / "v1" / key / "lean" / "build").exists()
+    assert (copy / "v1" / "manifest.json").is_file()
+    with pytest.raises(DesignDBError, match="has no frozen slot"):
+        _copy_reference_db(d.root, "f" * 64, tmp_path / "ws2")
+    with pytest.raises(DesignDBError, match="has no frozen slot"):
+        _copy_reference_db(tmp_path / "nothing" / "db", key, tmp_path / "ws3")
+    assert not (tmp_path / "nothing").exists()
 
 
 def test_promotion_admits_lean_modules_in_order(tmp_path, monkeypatch):
