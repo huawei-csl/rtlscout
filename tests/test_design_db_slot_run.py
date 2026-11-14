@@ -121,6 +121,7 @@ def test_contract_slot_agents_md(tmp_path):
     assert "**contract slot**" in md and "the module name is free" not in md and "module name `accel_core`" in md
     assert "### `core`: a task" in md and "#### Cost" in md                         # the task, headings nested
     assert "design-db-contract-proof" in md and "Declare `WORST_CYCLES = <int>` at module level" in md
+    assert "`design-db-booth-heap`" in md and "carried into the real library ahead of your designs" in md
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
     assert "worst_area_runtime_product = area × worst-case cycles" in md
     assert "declare in your design file and prove" in md
@@ -132,7 +133,7 @@ def test_contract_slot_agents_md(tmp_path):
 
     d, key = _contract_slot(tmp_path / "c3sim", sim_c3)
     md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
-    assert "judged by its testbench" in md and "No proof" in md and "Lean-gated" not in md
+    assert "judged by its testbench" in md and "No proof" in md and "Lean-gated" not in md and "booth" not in md
     assert "- `upsets`: `python harness/pysim.py <your_design>.py --quiet`" in md
     assert "**mean cycles per run**" in md and "--objective arp --metric transistors" in md
 
@@ -164,7 +165,6 @@ def test_contract_slot_agents_md(tmp_path):
     md = render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
     assert "area × cycles × delay" in md and "The slot also limits the delay: the gate rejects" in md
 
-
     asap7 = {"name": "area", "technology": "asap7", "target_delay": 500}             # area and delay from RTLScout
     tech = {**system, "delay_limit": 431, "rtlscout_metric": asap7,
             "objective_constants": {**system["objective_constants"], "area": {"transistors": 15498, "asap7": 334.76}}}
@@ -181,6 +181,7 @@ def test_contract_slot_agents_md(tmp_path):
     d, key = _contract_slot(tmp_path / "c6none", {**tech, "objective_constants": system["objective_constants"]})
     with pytest.raises(DesignDBError, match="has no `asap7`"):
         render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+
 
 @requires_lean
 def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
@@ -220,6 +221,34 @@ def test_promotion_rejects_candidate_without_source(tmp_path):
                                             provenance="agent:rtl-slot")
     assert not admitted and not real.derive_index(key)
     assert audit[rogue.name]["verdict"] == "FAIL"
+
+
+def test_promotion_admits_lean_modules_in_order(tmp_path, monkeypatch):
+    """Modules the agent admitted with `add-lean-module` reach the real DB in their admission order, each through the
+    real gate; names the real DB has are skipped, a module that fails is recorded."""
+    import rtlscout.design_db_slot_run as slot_run
+    from spire.design_db import DesignDB
+    key = "e" * 64
+    shadow, real = DesignDB(tmp_path / "shadow"), DesignDB(tmp_path / "real")
+    for db, name, ts in ((shadow, "BoothHeap", 20), (shadow, "BitHeap", 10), (shadow, "Known", 5), (real, "Known", 5),
+                         (shadow, "Broken", 30)):
+        mods = db.slot_dir(key) / "lean" / "modules"
+        mods.mkdir(parents=True, exist_ok=True)
+        (mods / f"{name}.lean").write_text(f"-- {name}\n")
+        db.write_json(mods / f"{name}.json", {"name": name, "admitted": ts})
+    calls = []
+
+    def fake_add(spec_key, module, *, author, db):
+        calls.append((Path(module).stem, author, Path(db)))
+        if Path(module).stem == "Broken":
+            raise slot_run.VerificationError("module Broken: does not build")
+
+    monkeypatch.setattr(slot_run, "add_lean_module", fake_add)
+    audit = slot_run.submit_new_modules(key, source_db=shadow, target_db=real, provenance="agent:rtl-slot")
+    assert [c[0] for c in calls] == ["BitHeap", "BoothHeap", "Broken"]
+    assert all(c[1] == "agent:rtl-slot" and c[2] == Path(real.root) for c in calls)
+    assert audit["BitHeap"]["verdict"] == audit["BoothHeap"]["verdict"] == "PASS" and "Known" not in audit
+    assert audit["Broken"] == {"verdict": "FAIL", "reason": "module Broken: does not build"}
 
 
 def test_promotion_uses_design_source_not_shadow_artifacts(tmp_path, monkeypatch):

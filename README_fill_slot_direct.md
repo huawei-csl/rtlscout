@@ -100,6 +100,11 @@ Missing source/proof files and entries containing symbolic links are rejected. A
 `design.v`, `Circuit.lean`, metrics, provenance, axiom reports, build logs, and index files are not
 trusted for promotion.
 
+Before the designs, Lean library modules the agent admitted with `spire db add-lean-module` (a skill's lemma
+file such as `BitHeap.lean`) are admitted into the real DB in their admission order, each built again by Spire's
+`add_lean_module` (in a judge container in orchestrated mode); names the real DB already has are skipped. Their
+verdicts are in the run report's `modules`.
+
 Candidates are submitted in creation order. If admitting one candidate makes its circuit or proof
 available to another candidate from the same run, failed submissions are retried until a pass admits
 nothing new. This supports chained delta proofs even when timestamps tie.
@@ -199,8 +204,8 @@ Some broader skills do not currently produce promotable state in this flow:
 - `design-db-score` can provide candidate-side feedback, but trusted insertion recomputes metrics.
 - `design-db-dispatch` describes subagents that the direct runner does not currently register.
 
-Consequently, a direct-run proof should depend only on spec layers and prior designs already present
-in the real DB at the start of promotion.
+Consequently, a direct-run proof should depend only on spec layers already present in the real DB at the start
+of promotion, on Lean library modules (promoted first, see step 4) and on prior designs.
 
 ## Known assurance gap: executing `design.py`
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
-from spire.design_db import DesignDB, DesignDBError, insert_design
+from spire.design_db import DesignDB, DesignDBError, add_lean_module, insert_design
 from spire.design_db.verify import VerificationError
 from spire.design_db.verify_sim import _top_module_name
 
@@ -58,6 +58,7 @@ class SlotRunReport:
     duration_s: float = 0.0
     admitted: List[str] = field(default_factory=list)          # IDs promoted into the real DB
     audit: Dict[str, Dict[str, str]] = field(default_factory=dict)  # promotion verdicts
+    modules: Dict[str, Dict[str, str]] = field(default_factory=dict)  # Lean library modules, promoted before designs
     resources: Optional[Dict[str, Any]] = None                  # enforced agent envelope (orchestrated mode)
     nudge_rounds: int = 0                                       # continuation turns after an early hand-back
     stop_reason: Optional[str] = None                           # timeout | completed | error (agent phase)
@@ -397,6 +398,15 @@ try several designs, compare them with `spire db cost` (see Cost), drop those th
 beat the best admitted design, and start a proof only for a candidate whose cost is clearly lower and whose
 invariant you can state. Several rounds of exploration between two proofs are normal. Keep enough time for the
 proof of the candidate you choose: an unproved design counts for nothing.
+
+### Arithmetic skills
+
+For the datapath, three skills have recipes for designing and proving arithmetic whose proof text does not grow with
+the width: `design-db-structured-fold` (compressor trees and any step repeated along a schedule, written as a `Fold`
+or `Scan`; its Part C covers a fold in a design with registers), `design-db-booth-heap` (radix-4 Booth rows, half the
+rows of a signed product) and `design-db-prefix-adder` (carry chains and prefix adders). Admit their lemma files
+(`BitHeap.lean`, `BoothHeap.lean`, `PrefixAdder.lean`) with `spire db add-lean-module` as the skills say; your proofs
+can then import them, and the modules are carried into the real library ahead of your designs.
 """
     else:
         oracle = f"the slot's own testbench `tb.sv` ({tb_runs})" + (
@@ -626,6 +636,52 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
 
 
 
+def _judge_add_module(judge: JudgeContext, spec_key: str, module: Path, *, target_db: DesignDB, author: str) -> None:
+    """`spire db add-lean-module` inside a judge container, as for a proof: a Lean build can run code (macros)."""
+    from rtlscout.agent_backend import RunLimits
+    from rtlscout.sandbox import SandboxSpec
+    argv = ["spire", "db", "add-lean-module", str(module), "--slot", spec_key, "--author", author,
+            "--db", str(Path(target_db.root).resolve())]
+    res = judge.sandbox.run_command(argv, SandboxSpec(
+        workdir=module.parent, network="none", limits=RunLimits(wall_clock_s=1800), env=dict(judge.env),
+        mounts_rw=(Path(target_db.root).resolve(),), mounts_ro=tuple(judge.mounts_ro)))
+    if res.returncode != 0:
+        tail = (res.stderr or res.stdout or "").strip().splitlines()
+        raise DesignDBError(tail[-1][:300] if tail else f"judge container exited {res.returncode}")
+
+
+def submit_new_modules(spec_key: str, *, source_db: DesignDB, target_db: DesignDB, provenance: str,
+                       judge: Optional[JudgeContext] = None) -> Dict[str, Dict[str, str]]:
+    """Admit the Lean library modules the agent added with `add-lean-module` (a skill's lemma file, say) into the
+    target DB before its designs, so that a proof importing one checks there too. Each is built again by the target's
+    gate, in the order the agent admitted them (after the modules it imports); names the target has are skipped."""
+    src, dst = (db.slot_dir(spec_key) / "lean" / "modules" for db in (source_db, target_db))
+    have = {p.stem for p in dst.glob("*.json")}
+
+    def admitted_at(record: Path) -> float:
+        try:
+            ts = json.loads(record.read_text()).get("admitted")
+        except (OSError, ValueError, AttributeError):
+            ts = None
+        return ts if isinstance(ts, (int, float)) else float("inf")
+
+    audit: Dict[str, Dict[str, str]] = {}
+    for record in sorted((p for p in src.glob("*.json") if p.stem not in have), key=lambda p: (admitted_at(p), p.stem)):
+        module = src / f"{record.stem}.lean"
+        try:
+            if not module.is_file() or module.is_symlink():
+                raise DesignDBError(f"module {record.stem} has no regular {module.name}")
+            if judge is not None:
+                _judge_add_module(judge, spec_key, module, target_db=target_db, author=provenance)
+            else:
+                add_lean_module(spec_key, module, author=provenance, db=target_db.root)
+        except (VerificationError, DesignDBError, OSError) as exc:
+            audit[record.stem] = {"verdict": "FAIL", "reason": str(exc).splitlines()[0][:300]}
+        else:
+            audit[record.stem] = {"verdict": "PASS", "reason": ""}
+    return audit
+
+
 def submit_new_candidates(spec_key: str, *, source_db: DesignDB, target_db: DesignDB,
                           provenance: str,
                           judge: Optional[JudgeContext] = None) -> tuple[List[str], Dict[str, Dict[str, str]]]:
@@ -787,13 +843,15 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
             sandbox=make_judge_sandbox(mode, session_id=session_id, work_root=workdir, run_index=0,
                                        bootstrap=bootstrap, **limits),
             env={**orch_env, "HOME": env["HOME"]}, mounts_ro=orch_mounts_ro, stage_root=stage_root)
+    modules = submit_new_modules(spec_key, source_db=candidate_db, target_db=d, provenance=source, judge=judge)
     admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
                                             provenance=source, judge=judge)
     _preserve_session_store(Path(env["HOME"]), workdir)  # keep the small session store, drop the ~100 MB HOME
     shutil.rmtree(env["HOME"], ignore_errors=True)
     report = SlotRunReport(spec_key=spec_key, name=info["name"], method=info["verification"].get("method"), model=model,
                            workdir=str(workdir), returncode=res.returncode, timed_out=res.timed_out,
-                           duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit, resources=resources,
+                           duration_s=round(time.time() - t0, 1), admitted=admitted, audit=audit, modules=modules,
+                           resources=resources,
                            nudge_rounds=nudges, stop_reason=stop_reason, agent_s=agent_s, summary_turn=summary_ok,
                            session_json_saved=session_saved, usage=_usage_from_events("\n".join(transcript)))
     (workdir / "slot_run_report.json").write_text(json.dumps(report.to_dict(), indent=2))
