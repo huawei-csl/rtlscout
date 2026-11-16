@@ -129,14 +129,28 @@ def test_contract_slot_agents_md(tmp_path):
     assert "`design-db-booth-heap`" in md and "carried into the real library ahead of your designs" in md
     assert "## Reference" not in md
     ref = {"run": "sim_run", "path": "reference/sim_run/db", "name": "accel", "source": "/runs/sim_run/db",
-           "verification": {**contract, "method": "sim", "objective": "warp", "testbench_checks": [adversary]}}
-    md = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), reference=ref)
-    assert ("`reference/sim_run/db` is a copy of the Design DB of another run on this slot (`sim_run`). It differs "
-            'from this slot only in `verification.json`: `"method": "sim"` there, `"method": "lean"` here.') in md
-    assert ("Carry their ideas over and prove them,\neven if that means writing a proof from scratch" in md
-            and "far lower improvements" in md and "inspiration" not in md)                # the push: Lean slots only
+           "verification": {**contract, "method": "sim", "objective": "warp", "testbench_checks": [adversary]},
+           "best": {"design_id": "agent:x:aaaa", "value": 32.0e6}}
+    md = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), references=[ref])
+    assert ("- `reference/sim_run/db`: a copy of the Design DB of the run `sim_run`. It differs from this slot only in "
+            '`verification.json`: `"method": "sim"` there, `"method": "lean"` here. Its designs were admitted by the '
+            "testbench, without proofs: their cycles were observed, not proved. Its best design is `agent:x:aaaa`, "
+            "warp 3.2e+07.") in md
+    assert ("**The goal of this run is to bring the testbench-gated design `agent:x:aaaa`" in md
+            and "even if that means writing a proof from scratch" in md and "far lower improvements" in md
+            and "inspiration" not in md and "times better" not in md)            # the brief: Lean slots only
+    assert "1. Now, before you write a design: load the skills `design-db-contract-proof`, `design-db-booth-heap`" in md
     assert "`spire db show accel --db reference/sim_run/db --objective warp --metric transistors`" in md
-    assert md.index("## Reference") < md.index("## This slot is Lean-gated")
+    assert md.index("## References") < md.index("## This slot is Lean-gated")
+    lean_ref = {"run": "lean_run", "path": "reference/lean_run/db", "name": "accel", "source": "/runs/lean_run/db",
+                "verification": lean_c2, "best": {"design_id": "agent:x:bbbb", "value": 128.0e6}}
+    both = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root),
+                                 references=[ref, lean_ref])
+    assert ("- `reference/lean_run/db`: a copy of the Design DB of the run `lean_run`. Its `verification.json` has "
+            "this slot's method and ranking. Its designs are proved") in both
+    assert ("It scores 4.0 times better on `warp` than the best proved design (`agent:x:bbbb` in "
+            "`reference/lean_run/db`)") in both and "far lower improvements" not in both
+    assert "The proofs in `reference/lean_run/db` show how this slot's contract has been proved" in both
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
     assert "worst_area_runtime_product = area × worst-case cycles" in md
     assert "declare in your design file and prove" in md
@@ -290,7 +304,9 @@ def test_reference_db_copied_into_workspace(tmp_path):
     copy = ws / "reference" / "sim_run" / "db"
     assert ref["run"] == "sim_run" and ref["path"] == "reference/sim_run/db" and ref["name"] == "accel"
     assert (ref["verification"]["method"], ref["verification"]["spec"]) == ("sim", "contract")   # the current form
-    assert ref["source"] == str(Path(d.root).resolve())
+    assert ref["source"] == str(Path(d.root).resolve()) and ref["best"] is None     # nothing measured in this DB
+    with pytest.raises(DesignDBError, match="same run name"), pytest.warns(DeprecationWarning):
+        _copy_reference_db(d.root, key, ws)                                  # the same run twice
     assert (copy / "v1" / key / "designs" / "agent:x:0123456789" / "design.py").is_file()
     assert (copy / "v1" / key / "lean" / "Spec.lean").is_file() and not (copy / "v1" / key / "lean" / "build").exists()
     assert (copy / "v1" / "manifest.json").is_file()

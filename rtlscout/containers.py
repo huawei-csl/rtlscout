@@ -148,9 +148,9 @@ def main(argv=None) -> int:
     f.add_argument("--agent-memory", default=None,
                    help="[direct, orchestrated] Docker memory limit of the agent and judge containers, e.g. 16g "
                         "(default 8g)")
-    f.add_argument("--reference-db", default=None, metavar="DB",
+    f.add_argument("--reference-db", default=None, metavar="DB", action="append",
                    help="[direct, contract slots] another run's Design DB with the same slot, copied into the "
-                        "workspace as reference/<run>/db and named in AGENTS.md")
+                        "workspace as reference/<run>/db and named in AGENTS.md; repeat for several")
 
     s = sub.add_parser("db-score", help="measure per-technology PPA on stored designs and "
                                         "annotate the DB (or --dry-run to just print numbers)")
