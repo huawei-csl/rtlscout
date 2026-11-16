@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from spire.design_db import DesignDB, DesignDBError, add_lean_module, insert_design
-from spire.design_db.verify import VerificationError
+from spire.design_db.verify import VerificationError, current_record, read_verification
 from spire.design_db.verify_sim import _top_module_name
 
 from rtlscout import paths
@@ -101,7 +101,7 @@ def _slot_info(d: DesignDB, spec_key: str) -> Dict[str, Any]:
     spec = d.read_json(slot / "spec.json", None)
     if spec is None:
         raise DesignDBError(f"unknown slot {spec_key[:12]}…")
-    ver = d.read_json(slot / "verification.json", None)
+    ver = read_verification(d, spec_key)                              # in the current form: method and spec
     if ver is None:
         raise DesignDBError("slot has no frozen verification — run `spire db set-verification` first")
     manifest = d.read_json(d.manifest_path, {"slots": {}}).get("slots", {})
@@ -162,13 +162,27 @@ the proof, never the frozen files. A nicer spec formulation can be added with `a
 `design-db-lean-spec`) — it must be proven equivalent to `Spec.Correct` and helps every later proof.
 """
     compute_block = _compute_block(resources)
+    cost_block = _golden_cost_section(ver, slot_ref)
+    if ver.get("objective"):                                 # the slot ranks by one number: see its Cost section
+        goal = (f"Goal: propose structurally *different*, correct implementations with a lower cost. The slot ranks\n"
+                f"its designs by `{ver['objective']}` (see Cost below): a design is worth submitting if it costs less "
+                f"than the best\nadmitted one.")
+        inspect = (f"`spire db show {slot_ref} --objective {ver['objective']}` — the admitted designs ranked by the "
+                   f"slot's cost —")
+    else:
+        measures = ("Area (transistors, AIG nodes) and delay (AIG depth)" if not ver.get("rtlscout_metric") else
+                    "Area and delay (as the gate measures them, see Cost below)")
+        goal = (f"Goal: propose structurally *different*, correct implementations that improve the slot's\n"
+                f"area/delay Pareto front. {measures} count equally: a design\n"
+                f"is worth submitting if it beats every admitted design on one of the two without losing on the "
+                f"other,\n"
+                f"or opens a new trade-off between them.")
+        inspect = (f"`spire db show {slot_ref} --pareto` — the non-dominated designs over area and delay, listed by "
+                   f"area only\nfor readability, no priority implied —")
     return f"""# Optimize design-DB slot `{slot_ref}`
 
 You optimize ONE slot of the Spire design DB — a library of verified implementations of the same
-subcircuit. Goal: propose structurally *different*, correct implementations that improve the slot's
-area/delay Pareto front. Area (transistors, AIG nodes) and delay (AIG depth) count equally: a design
-is worth submitting if it beats every admitted design on one of the two without losing on the other,
-or opens a new trade-off between them. This is a disposable candidate DB; after you stop, the
+subcircuit. {goal} This is a disposable candidate DB; after you stop, the
 trusted host independently gates your submissions into the real library.
 
 - spec_key: `{spec_key}`
@@ -177,7 +191,7 @@ trusted host independently gates your submissions into the real library.
   `designs/` (admitted implementations with `metrics.json`)
 - circuit class: {spec.get('class')} · oracle: {oracle}
 - `$SPIREHDL_DB_PATH` is set to the disposable candidate DB.
-
+{cost_block}
 ## Interface (must match exactly; the module name is free)
 
 | port | dir | width | signedness |
@@ -191,8 +205,7 @@ file per design in `work/`, any name: every command takes its path (shown as `wo
 `build() -> Component/Netlist`. Start from `starting_point.py` or from the best admitted design's `design.py`.
 Iterate with `spire db verify work/<your_design>.py --slot {slot_ref}` (advisory PASS/FAIL, writes nothing), then
 submit with `spire db insert work/<your_design>.py --slot {slot_ref} --source {source}`. Inspect results with
-`spire db show {slot_ref} --pareto` — the non-dominated designs over area and delay, listed by area only
-for readability, no priority implied — and judge by what the DB reports, never by your own estimate.
+{inspect} and judge by what the DB reports, never by your own estimate.
 Skills are in `.opencode/skills/` (`design-db-inspect`, `design-db-eval`, `design-db-insert`, …).
 {lean_block}{compute_block}
 ## Rules
@@ -221,11 +234,11 @@ core each.
 
 
 def contract_arm(ver: Dict[str, Any]) -> Optional[str]:
-    """The arm of a contract slot, one judged against the task in its `description.md` instead of the golden: `lean`
-    (a proof of the slot's statement) or `testbench` (the slot's own testbench); None for any other slot."""
-    if ver.get("method") == "testbench":
-        return "testbench"
-    return "lean" if ver.get("method") == "lean" and ver.get("statement") else None
+    """The arm of a contract slot, one judged against the task in its `description.md` instead of the golden (the
+    record's `spec` is `contract`): its method, `lean` (a proof of the slot's statement) or `sim` (the slot's own
+    testbench); None for any other slot."""
+    ver = current_record(ver)
+    return ver.get("method") if ver.get("spec") == "contract" else None
 
 
 def _demote(md: str, levels: int) -> str:
@@ -252,6 +265,65 @@ def _tb_checks(ver: Dict[str, Any]) -> str:
     return ("the check " if len(parts) == 1 else "the checks ") + ", ".join(parts)
 
 
+def _delay_rule(ver: Dict[str, Any]) -> str:
+    """ "the gate rejects a design whose delay is above …" for a slot with a delay limit, else "". """
+    limit, setting = ver.get("delay_limit"), ver.get("rtlscout_metric")
+    checked = ("at `spire db cost` and `insert`; `spire db verify` does not measure the delay" if setting else
+               "at `spire db verify`, `insert` and `cost`")
+    return ("" if limit is None else f"the gate rejects a design whose delay is above **{limit}"
+            f"{' ps' if setting else ''}** ({checked})")
+
+
+def _measured_by(ver: Dict[str, Any], slot_ref: str, ranking: str) -> str:
+    """Where a slot's area and delay come from, the gate's built-in `transistors` system or the slot's
+    `rtlscout_metric`, and the command that shows the ranking (`ranking`: its arguments but the system)."""
+    from spire.design_db.annotate import rtlscout_system
+    setting = ver.get("rtlscout_metric")
+    if setting:
+        system = rtlscout_system(setting)
+        args = ", ".join(f"`{k}` {v}" for k, v in setting.items() if k != "name")
+        return (f"Area and delay are measured by the gate with RTLScout's cost `{setting['name']}`"
+                f"{f' ({args})' if args else ''}, the same for every design: synthesis to the technology's cells, "
+                f"the delay in ps on the longest path between registers and ports. They are the `{system}` "
+                f"measurement system. The ranking: "
+                f"`spire db show {slot_ref} {ranking} --metric {system}`.")
+    return (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count "
+            f"and the AIG depth (the logic levels of the longest path between registers and ports), the "
+            f"`transistors` measurement system. The ranking: "
+            f"`spire db show {slot_ref} {ranking} --metric transistors`.")
+
+
+def _golden_cost_section(ver: Dict[str, Any], slot_ref: str) -> str:
+    """The Cost section of a slot judged against its golden, "" when its record has no cost settings (`spire db
+    set-verification --settings`): the slot's objective, its delay limit, where area and delay come from
+    (`_measured_by`, the text a contract slot gets) and `spire db cost`."""
+    objective, rejects = ver.get("objective"), _delay_rule(ver)
+    if objective is None and not rejects and not ver.get("rtlscout_metric"):
+        return ""
+    if objective is None:
+        ranks = "The slot names no cost; designs are compared by area and delay, lowest first on either."
+        where = _measured_by(ver, slot_ref, "--pareto")
+        shown = "its area and delay"
+    else:
+        formula = {"adp": " = area × delay", "edap": " = energy × delay × area"}.get(objective, "")
+        other = {"area": " The delay is not part of the cost.", "delay": " The area is not part of the cost."}
+        ranks = f"The DB ranks designs by `{objective}`{formula}, lowest first.{other.get(objective, '')}"
+        where = _measured_by(ver, slot_ref, f"--objective {objective}")
+        shown = f"its area and delay, its `{objective}` as the DB would compute it"
+    delay = f"\nThe slot limits the delay: {rejects}, whatever its cost.\n" if rejects else ""
+    return f"""
+## Cost
+
+{ranks}
+{delay}
+{where} Designs the objective cannot be computed for are listed under `unmeasured`.
+
+**The cost of a design before you submit it:** `spire db cost work/<your_design>.py --slot {slot_ref}` prints, in
+seconds and without admitting anything, {shown}, and the best admitted design with `ratio_to_best` (below 1: better
+than everything admitted). It only measures: whether the design is correct is the gate's check (`spire db verify`).
+"""
+
+
 def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str) -> str:
     """How the slot ranks designs: its objective (in RTLScout's cost wording where it has one), the cycles per arm, the
     slot's delay limit, and area and delay from the gate's built-in `transistors` system, or from the slot's
@@ -263,12 +335,9 @@ def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str
                                         SYSTEM_OBJECTIVES)
     from rtlscout.cost import COST_METRICS
     from rtlscout.design_db_fill import OBJECTIVE_TO_COST
-    objective, limit, setting = ver.get("objective"), ver.get("delay_limit"), ver.get("rtlscout_metric")
+    objective, setting = ver.get("objective"), ver.get("rtlscout_metric")
     system = rtlscout_system(setting) if setting else "transistors"
-    checked = ("at `spire db cost` and `insert`; `spire db verify` does not measure the delay" if setting else
-               "at `spire db verify`, `insert` and `cost`")
-    rejects = ("" if limit is None else f"the gate rejects a design whose delay is above **{limit}"
-               f"{' ps' if setting else ''}** ({checked})")
+    rejects = _delay_rule(ver)
     if objective not in CYCLE_OBJECTIVES and objective not in OBJECTIVE_TO_COST:
         limited = f" The slot limits the delay: {rejects}." if rejects else ""
         return f"""
@@ -319,18 +388,7 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
         delay = "\nThe delay is not part of the cost.\n"
     else:
         delay = f"\nThe slot also limits the delay: {rejects}, whatever its cost.\n" if rejects else ""
-    if setting:
-        args = ", ".join(f"`{k}` {v}" for k, v in setting.items() if k != "name")
-        where = (f"Area and delay are measured by the gate with RTLScout's cost `{setting['name']}`"
-                 f"{f' ({args})' if args else ''}, the same for every design: synthesis to the technology's cells, "
-                 f"the delay in ps on the longest path between registers and ports. They are the `{system}` "
-                 f"measurement system. The ranking: "
-                 f"`spire db show {slot_ref} --objective {objective} --metric {system}`.")
-    else:
-        where = (f"Area and delay are the gate's built-in estimates, the same for every design: the transistor count "
-                 f"and the AIG depth (the logic levels of the longest path between registers and ports), the "
-                 f"`transistors` measurement system. The ranking: "
-                 f"`spire db show {slot_ref} --objective {objective} --metric transistors`.")
+    where = _measured_by(ver, slot_ref, f"--objective {objective}")
     unchecked = ("no proof" if arm == "lean" else "not the gate's other checks")
     claim = (" Its cycles are the `WORST_CYCLES` your design file declares, a claim until you prove it: a cost from a "
              "bound you cannot prove is worth nothing."
@@ -528,7 +586,8 @@ def render_slot_opencode_config(model_arg: str, yolo: bool) -> Dict[str, Any]:
                               "tools": {"write": True, "edit": True, "bash": True, "read": True}}}}
 
 
-REFERENCE_SETTINGS = ("method", "objective", "objective_constants", "delay_limit", "rtlscout_metric", "keep_registers")
+REFERENCE_SETTINGS = ("method", "spec", "objective", "objective_constants", "delay_limit", "rtlscout_metric",
+                      "keep_registers")
 
 
 def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, Any]:
@@ -536,7 +595,7 @@ def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, A
     (a slot's compiled Lean files, `lean/build/`, are left out). Returns what the prompt says about it."""
     src = Path(root).resolve()
     ref = DesignDB(src)
-    ver = ref.read_json(ref.slot_dir(spec_key) / "verification.json", None) if src.is_dir() else None
+    ver = read_verification(ref, spec_key) if src.is_dir() else None
     if ver is None:
         raise DesignDBError(f"reference DB {src} has no frozen slot {spec_key[:12]}…")
     run = src.parent.name if src.name == "db" else src.name
@@ -661,7 +720,7 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
     is_python = bool(prov.get("python_source")) or (entry / "design.py").is_file()
     design = entry / ("design.py" if is_python else "design.v")
     proofs = list((entry / "lean").glob("D*_Proof.lean"))
-    method = target_db.read_json(target_db.slot_dir(spec_key) / "verification.json", {}).get("method")
+    method = read_verification(target_db, spec_key, {}).get("method")
     if not design.is_file():
         raise DesignDBError(f"candidate has no {design.name} source")
     if any(p.is_symlink() for p in entry.rglob("*")):

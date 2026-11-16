@@ -105,14 +105,19 @@ def test_contract_slot_agents_md(tmp_path):
     from rtlscout.design_db_slot_run import _slot_info, contract_arm, render_slot_agents_md
     from spire.design_db import DesignDBError
     adversary = {"name": "adversary", "args": ["-GENV=2"]}
-    lean_c2 = {"method": "lean", "statement": "Spec.Correct <WORST_CYCLES> <Circuit>.machine", "objective": "warp",
-               "testbench_checks": [{**adversary, "max_cycles": "<WORST_CYCLES>"}]}
-    sim_c3 = {"method": "testbench", "objective": "arp", "testbench_checks": [adversary],
+    contract = {"schema": 2, "spec": "contract"}                 # a record names its method and its spec
+    lean_c2 = {**contract, "method": "lean", "statement": "Spec.Correct <WORST_CYCLES> <Circuit>.machine",
+               "objective": "warp", "testbench_checks": [{**adversary, "max_cycles": "<WORST_CYCLES>"}]}
+    sim_c3 = {**contract, "method": "sim", "objective": "arp", "testbench_checks": [adversary],
               "python_checks": [{"name": "upsets", "script": "pysim.py", "files": ["pysim.py"], "args": ["--quiet"]}]}
-    lean_c3 = {"method": "lean", "statement": "Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit",
-               "state_addressing": True, "objective": "arp"}
-    assert [contract_arm(v) for v in (lean_c2, sim_c3, {"method": "lean"}, {"method": "cec"})] == \
-        ["lean", "testbench", None, None]
+    lean_c3 = {**contract, "method": "lean", "state_addressing": True, "objective": "arp",
+               "statement": "Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit"}
+    golden = {"schema": 2, "spec": "golden"}
+    assert [contract_arm(v) for v in (lean_c2, sim_c3, {**golden, "method": "lean"}, {**golden, "method": "sim"},
+                                      {**golden, "method": "cec"})] == ["lean", "sim", None, None, None]
+    with pytest.warns(DeprecationWarning, match="without `spec`"):           # records of earlier runs (schema 1)
+        assert [contract_arm(v) for v in ({"method": "testbench"}, {"method": "lean", "statement": "S"},
+                                          {"method": "lean"}, {"method": "cec"})] == ["sim", "lean", None, None]
 
     d, key = _contract_slot(tmp_path / "c2", lean_c2)
     info = _slot_info(d, key)
@@ -124,10 +129,10 @@ def test_contract_slot_agents_md(tmp_path):
     assert "`design-db-booth-heap`" in md and "carried into the real library ahead of your designs" in md
     assert "## Reference" not in md
     ref = {"run": "sim_run", "path": "reference/sim_run/db", "name": "accel", "source": "/runs/sim_run/db",
-           "verification": {"method": "testbench", "objective": "warp", "testbench_checks": [adversary]}}
+           "verification": {**contract, "method": "sim", "objective": "warp", "testbench_checks": [adversary]}}
     md = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), reference=ref)
     assert ("`reference/sim_run/db` is a copy of the Design DB of another run on this slot (`sim_run`). It differs "
-            'from this slot only in `verification.json`: `"method": "testbench"` there, `"method": "lean"` here.') in md
+            'from this slot only in `verification.json`: `"method": "sim"` there, `"method": "lean"` here.') in md
     assert ("Carry their ideas over and prove them,\neven if that means writing a proof from scratch" in md
             and "far lower improvements" in md and "inspiration" not in md)                # the push: Lean slots only
     assert "`spire db show accel --db reference/sim_run/db --objective warp --metric transistors`" in md
@@ -194,6 +199,42 @@ def test_contract_slot_agents_md(tmp_path):
 
 
 @requires_lean
+def test_golden_slot_agents_md_states_the_slots_cost(tmp_path):
+    """A slot judged against its golden gets the Cost section of the contract slots when its record has cost settings
+    (`spire db set-verification --settings`): the objective, the delay limit, the measurement, `spire db cost`.
+    Without settings its AGENTS.md is the one it always had."""
+    from rtlscout.design_db_slot_run import _slot_info, render_slot_agents_md
+    def render(d, key):
+        return render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+    cec = {"schema": 2, "method": "cec", "spec": "golden", "budget_s": 300.0}
+    md = render(*_contract_slot(tmp_path / "none", cec))
+    assert "## Cost" not in md and "`spire db cost" not in md
+    assert "area/delay Pareto front. Area (transistors, AIG nodes) and delay (AIG depth) count equally" in md
+    assert "Inspect results with\n`spire db show accel --pareto` — the non-dominated designs" in md
+    asap7 = {"name": "area", "technology": "asap7", "target_delay": 500}
+    tech = {**cec, "objective": "adp", "keep_registers": False, "delay_limit": 900, "rtlscout_metric": asap7}
+    for method in ("cec", "lean-sat", "sim", "lean"):                     # the same section, whatever the method
+        md = render(*_contract_slot(tmp_path / f"tech_{method}", {**tech, "method": method}))
+        assert "ranks\nits designs by `adp` (see Cost below)" in md and "Pareto" not in md
+        assert "\n## Cost\n\nThe DB ranks designs by `adp` = area × delay, lowest first.\n" in md
+        assert ("The slot limits the delay: the gate rejects a design whose delay is above **900 ps** (at "
+                "`spire db cost` and `insert`; `spire db verify` does not measure the delay), whatever its cost.") in md
+        assert "with RTLScout's cost `area` (`target_delay` 500, `technology` asap7)" in md
+        assert "The ranking: `spire db show accel --objective adp --metric asap7`." in md
+        assert "`spire db cost work/<your_design>.py --slot accel` prints" in md and "its `adp` as the DB" in md
+        assert "Inspect results with\n`spire db show accel --objective adp` — the admitted designs ranked" in md
+        assert md.index("## Cost") < md.index("## Interface") and "transistors" not in md.split("## Interface")[0]
+    md = render(*_contract_slot(tmp_path / "area", {**cec, "objective": "area", "keep_registers": False}))
+    assert "The DB ranks designs by `area`, lowest first. The delay is not part of the cost." in md
+    assert "built-in estimates" in md and "`spire db show accel --objective area --metric transistors`" in md
+    assert "The slot limits the delay" not in md
+    md = render(*_contract_slot(tmp_path / "front", {**cec, "keep_registers": False, "rtlscout_metric": asap7}))
+    assert "Area and delay (as the gate measures them, see Cost below) count equally" in md
+    assert "The slot names no cost; designs are compared by area and delay" in md
+    assert "`spire db show accel --pareto --metric asap7`" in md and "prints, in\nseconds and without admitting " \
+        "anything, its area and delay, and the best admitted design" in md
+
+
 def test_slot_run_promotes_from_disposable_db(lean_slot, tmp_path):
     from rtlscout.design_db_slot_run import run_slot_agent
     from spire.design_db import DesignDB
@@ -221,7 +262,7 @@ def test_promotion_rejects_candidate_without_source(tmp_path):
     real = DesignDB(tmp_path / "real")
     (real.slot_dir(key) / "designs").mkdir(parents=True)
     real.write_json(real.slot_dir(key) / "spec.json", {"ports": []})
-    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    real.write_json(real.slot_dir(key) / "verification.json", {"schema": 2, "method": "cec", "spec": "golden"})
     shadow = _copy_slot_db(real, key, tmp_path / "run")
     rogue = shadow.slot_dir(key) / "designs" / "agent:rogue:0000000000"
     rogue.mkdir()
@@ -238,16 +279,18 @@ def test_reference_db_copied_into_workspace(tmp_path):
     without the slot, or no DB at all, is refused (and not created)."""
     from rtlscout.design_db_slot_run import _copy_reference_db
     from spire.design_db import DesignDBError
-    d, key = _contract_slot(tmp_path / "sim_run", {"method": "testbench", "objective": "warp"})
+    d, key = _contract_slot(tmp_path / "sim_run", {"method": "testbench", "objective": "warp"})   # an earlier run's
     (d.slot_dir(key) / "designs" / "agent:x:0123456789").mkdir()
     (d.slot_dir(key) / "designs" / "agent:x:0123456789" / "design.py").write_text("def build(): pass\n")
     (d.slot_dir(key) / "lean" / "build").mkdir(parents=True)
     (d.slot_dir(key) / "lean" / "Spec.lean").write_text("-- spec\n")
     ws = tmp_path / "ws"
-    ref = _copy_reference_db(d.root, key, ws)
+    with pytest.warns(DeprecationWarning):
+        ref = _copy_reference_db(d.root, key, ws)
     copy = ws / "reference" / "sim_run" / "db"
     assert ref["run"] == "sim_run" and ref["path"] == "reference/sim_run/db" and ref["name"] == "accel"
-    assert ref["verification"]["method"] == "testbench" and ref["source"] == str(Path(d.root).resolve())
+    assert (ref["verification"]["method"], ref["verification"]["spec"]) == ("sim", "contract")   # the current form
+    assert ref["source"] == str(Path(d.root).resolve())
     assert (copy / "v1" / key / "designs" / "agent:x:0123456789" / "design.py").is_file()
     assert (copy / "v1" / key / "lean" / "Spec.lean").is_file() and not (copy / "v1" / key / "lean" / "build").exists()
     assert (copy / "v1" / "manifest.json").is_file()
@@ -461,7 +504,7 @@ def test_direct_orchestrated_mode_exposes_only_candidate_db(tmp_path, monkeypatc
     real = DesignDB(tmp_path / "real")
     (real.slot_dir(key) / "designs").mkdir(parents=True)
     real.write_json(real.slot_dir(key) / "spec.json", {"class": "combinational", "ports": []})
-    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    real.write_json(real.slot_dir(key) / "verification.json", {"schema": 2, "method": "cec", "spec": "golden"})
     real.write_json(real.manifest_path, {"schema": 1, "slots": {"demo": {"spec_key": key}}})
     captured = {}
 
@@ -526,7 +569,7 @@ def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch
     real = DesignDB(tmp_path / "real")
     (real.slot_dir(key) / "designs").mkdir(parents=True)
     real.write_json(real.slot_dir(key) / "spec.json", {"class": "combinational", "ports": []})
-    real.write_json(real.slot_dir(key) / "verification.json", {"method": "cec"})
+    real.write_json(real.slot_dir(key) / "verification.json", {"schema": 2, "method": "cec", "spec": "golden"})
     real.write_json(real.manifest_path, {"schema": 1, "slots": {"demo": {"spec_key": key}}})
     step = ('{"type":"step_finish","sessionID":"ses_t1","part":{"tokens":{"input":10,"output":5,"reasoning":0,'
             '"cache":{"write":1,"read":2}},"cost":0.25}}')

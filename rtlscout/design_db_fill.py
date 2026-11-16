@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from spire.design_db import DesignDB, DesignDBError, insert_design, seed_original
-from spire.design_db.verify import VerificationError
+from spire.design_db.verify import VerificationError, read_verification
 # Reuse the S3 harness internals for the advisory tb (same-family repos, deliberate reuse).
 from spire.design_db.verify_sim import (_ports_split, _run_verilator, _tb_text, _top_module_name,
                                         generate_auto_stimulus)
@@ -187,7 +187,7 @@ def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: s
         raise DesignDBError("backend 'opencode' with flow 'eval' is not implemented yet; use flow 'direct'")
 
     d, slot, spec = _load_slot(db, spec_key)
-    verification = d.read_json(slot / "verification.json", None)
+    verification = read_verification(d, spec_key)
     if verification is None:
         raise DesignDBError(
             "slot has no frozen verification — freeze one first: "
