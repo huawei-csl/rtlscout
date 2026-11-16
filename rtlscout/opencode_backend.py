@@ -290,12 +290,24 @@ def write_eval_wrapper(req: "BackendRequest") -> Path:
     return wrapper
 
 
-def write_remaining_time_wrapper(req: "BackendRequest") -> Path:
+def write_remaining_time_wrapper(req: "BackendRequest", check: Optional[Path] = None) -> Path:
     """Write an executable `remaining_time` command into the workspace so the agent can check
     how much wall-clock budget is left. It reads the deadline file the backend stamps at
-    launch (an absolute path, so it works from any cwd and in a fresh container)."""
+    launch (an absolute path, so it works from any cwd and in a fresh container).
+
+    With `check` (a file the host writes during the run, and its one-line form `<check>.line` beside it), the command
+    also prints that file: in full on the first call after it changed (by its first line), its one line on later
+    calls."""
     deadline_file = (req.workdir / "_deadline_epoch").resolve()
     wrapper = req.workspace / "remaining_time"
+    shown = ""
+    if check is not None:
+        line, seen = check.with_suffix(".line"), check.with_suffix(".seen")
+        shown = (f'if [ -s "{check}" ]; then\n'
+                 f'  if [ "$(head -n 1 "{check}")" != "$(cat "{seen}" 2>/dev/null)" ]; then\n'
+                 f'    echo; cat "{check}"; head -n 1 "{check}" > "{seen}"\n'
+                 f'  else cat "{line}" 2>/dev/null; fi\n'
+                 'fi\n')
     wrapper.write_text(
         "#!/usr/bin/env bash\n"
         "# Remaining wall-clock budget for this optimization run.\n"
@@ -304,6 +316,7 @@ def write_remaining_time_wrapper(req: "BackendRequest") -> Path:
         'rem=$(( deadline - $(date +%s) )); [ "$rem" -lt 0 ] && rem=0\n'
         'printf "Remaining wall-clock budget: %dm %02ds (%ds total). Keep optimizing until near '
         'zero; do not stop early.\\n" $((rem/60)) $((rem%60)) "$rem"\n'
+        + shown
     )
     wrapper.chmod(0o755)
     return wrapper

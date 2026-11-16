@@ -317,6 +317,123 @@ def test_reference_db_copied_into_workspace(tmp_path):
     assert not (tmp_path / "nothing").exists()
 
 
+def test_reference_check(monkeypatch):
+    """The agent's best against the best reference design, all ranked by this slot's objective in its measurement
+    system: the objective and the quantities it is computed from, each with its factor, and the commands that print
+    them; for any objective. Nothing without a ranked candidate DB or a reference design beyond its starting point."""
+    import spire.design_db.select as select
+    from rtlscout.design_db_slot_run import _reference_block, reference_check
+    lean = {"schema": 2, "spec": "contract", "method": "lean", "objective": "warp",
+            "rtlscout_metric": {"name": "area", "technology": "asap7", "target_delay": 500}}
+    sim = {**lean, "method": "sim", "objective": "arp"}                     # its own ranking does not matter here
+    ref_sim = {"path": "reference/sim_run/db", "source": "/runs/sim_run/db", "verification": sim}
+    ref_lean = {"path": "reference/lean_run/db", "source": "/runs/lean_run/db", "verification": lean}
+    start = {"design_id": "original:0000", "source": "original", "area": 900.0, "delay": 900.0, "cycles": 1000,
+             "system_cycles": 1400, "system_area": 17000.0}
+    designs = {"/cand": [{"design_id": "agent:rtl-slot:cccc", "source": "agent:rtl-slot", "area": 200.0,
+                          "delay": 320.0, "cycles": 1000, "system_cycles": 1340, "system_area": 16000.0}, start],
+               "/runs/sim_run/db": [start, {"design_id": "agent:x:aaaa", "source": "agent:x", "area": 160.0,
+                                            "delay": 200.0, "cycles": 1000, "system_cycles": 1320,
+                                            "system_area": 15500.0}],
+               "/runs/lean_run/db": [{"design_id": "agent:x:bbbb", "source": "agent:x", "area": 256.0,
+                                      "delay": 500.0, "cycles": 1000, "system_cycles": 1340, "system_area": 16100.0}]}
+    value = {"warp": lambda r: r["area"] * r["delay"] * r["cycles"], "wacp": lambda r: r["area"] * r["cycles"],
+             "swacp": lambda r: r["system_cycles"] * r["system_area"], "area": lambda r: r["area"]}
+    value["arp"] = value["warp"]
+    calls = []
+
+    def rank(spec_key, objective, metric=None, db=None):
+        calls.append((objective, metric, db))
+        rows = sorted(({**r, objective: value[objective](r)} for r in designs.get(db, [])), key=lambda r: r[objective])
+        return {"objective": objective, "metric": "asap7", "ranking": rows, "unmeasured": []}
+    monkeypatch.setattr(select, "rank_designs", rank)
+
+    def check(ver, refs=(ref_lean, ref_sim), **kw):
+        return reference_check("k" * 64, ver, list(refs), "/cand", slot_ref="accel_core",
+                               full_text=Path("/run/_reference_check.txt"), **kw)
+    text, line = check(lean, minute=40, total=120)
+    assert calls[:3] == [("warp", "asap7", "/cand"), ("warp", "asap7", "/runs/lean_run/db"),
+                         ("warp", "asap7", "/runs/sim_run/db")]                  # all by this slot's objective
+    assert text.startswith("Reference check at minute 40 of 120: your best admitted design against the best reference "
+                           "design, ranked by `warp`.")
+    assert "- reference: `agent:x:aaaa` in `reference/sim_run/db`" in text   # the better one, past its starting point
+    assert "| area | 200 | 160 | 1.25× |" in text and "| delay | 320 | 200 | 1.60× |" in text
+    assert "| cycles | 1000 (proved) | 1000 (observed, not proved) | 1.00× |" in text
+    assert "| warp | 6.4e+07 | 3.2e+07 | 2.00× |" in text and "system_area" not in text
+    assert ("`spire db show accel_core --objective warp --metric asap7` (yours: its first design) and `spire db show "
+            "accel_core --objective warp --metric asap7 --db reference/sim_run/db` (the reference: its first design "
+            "other than the starting point)") in text
+    assert line == ("Reference check at minute 40 of 120: your best `agent:rtl-slot:cccc` against the reference "
+                    "`agent:x:aaaa`: warp 2.00× (area 1.25×, delay 1.60×, cycles 1.00×); the full check: "
+                    "`cat /run/_reference_check.txt`.")
+    text, _ = check({**lean, "objective": "arp"})
+    assert text.startswith("Reference check now:")
+    assert "| cycles | 1000 (testbench mean) | 1000 (testbench mean) |" in text
+    text, line = check({**lean, "objective": "wacp"})
+    assert "| delay |" not in text and "| wacp | 2e+05 | 1.6e+05 | 1.25× |" in text
+    text, line = check({**lean, "objective": "swacp"})
+    assert "| system_cycles | 1340 (proved) | 1320 (observed, not proved) | 1.02× |" in text
+    assert "| system_area | 1.6e+04 | 1.55e+04 | 1.03× |" in text and "| area |" not in text
+    _, line = check({**lean, "objective": "area"})
+    assert "area 1.25×; the full check" in line                                 # the objective alone
+    designs["/cand"] = [start]
+    text, _ = check(lean)
+    assert "`original:0000`, the best design of this slot's candidate DB (the starting point: nothing of yours" in text
+    assert check(lean, refs=[{**ref_sim, "source": "/runs/empty/db"}]) is None
+    assert check({**lean, "objective": None}) is None
+    md = _reference_block([{**ref_sim, "run": "sim_run", "name": "accel", "best": None}], lean, "k" * 64)
+    assert ("`./remaining_time` also prints a reference check: your best admitted design against the best design of "
+            "these DBs, both ranked by `warp`: `warp` and the quantities it is computed from") in md
+    designs["/cand"] = []
+    assert check(lean) is None
+
+
+def test_reference_checks_reach_remaining_time(tmp_path, monkeypatch):
+    """A timer writes the check into the run folder; ./remaining_time prints it in full once per new check and its
+    one line on the calls in between; a failing check writes nothing and raises nothing."""
+    import subprocess
+    import rtlscout.design_db_slot_run as slot_run
+    from rtlscout.opencode_backend import write_remaining_time_wrapper
+    from types import SimpleNamespace
+    run, ws = tmp_path / "run", tmp_path / "run" / "workspace"
+    ws.mkdir(parents=True)
+    (run / "_deadline_epoch").write_text("9999999999")
+    check = run / slot_run.REFERENCE_CHECK_FILE
+    w = write_remaining_time_wrapper(SimpleNamespace(workdir=run, workspace=ws), check=check)
+
+    def call() -> str:
+        return subprocess.run([str(w)], capture_output=True, text=True, check=True).stdout
+    assert call().startswith("Remaining wall-clock budget") and len(call().splitlines()) == 1    # no check yet
+    monkeypatch.setattr(slot_run, "REFERENCE_CHECK_AT", (0.0,))
+    def ok(minute):
+        return f"Check at minute {minute}\n\n| table |\n", "one line"
+    for t in slot_run._schedule_reference_checks(ok, run, 60):
+        t.join()
+    assert "Check at minute 0\n\n| table |" in call() and call().splitlines()[1:] == ["one line"]
+    check.write_text("Check at minute 80\n")                                  # the next check: in full again, once
+    assert "Check at minute 80" in call() and call().splitlines()[1:] == ["one line"]
+    check.unlink(); check.with_suffix(".line").unlink()
+
+    monkeypatch.setattr(slot_run, "REFERENCE_CHECK_RETRY_S", 0)
+    tries = []
+
+    def fail(minute):
+        tries.append(minute)
+        raise RuntimeError("no ranking")
+    for t in slot_run._schedule_reference_checks(fail, run, 60):
+        t.join()
+    assert len(tries) == 3 and not check.exists() and len(call().splitlines()) == 1
+
+    def flaky(minute):                                                        # a read during an insert, then fine
+        tries.append(minute)
+        if len(tries) == 4:
+            raise ValueError("index half written")
+        return "Check after a retry\n", "one line"
+    for t in slot_run._schedule_reference_checks(flaky, run, 60):
+        t.join()
+    assert len(tries) == 5 and "Check after a retry" in call()
+
+
 def test_promotion_admits_lean_modules_in_order(tmp_path, monkeypatch):
     """Modules the agent admitted with `add-lean-module` reach the real DB in their admission order, each through the
     real gate; names the real DB has are skipped, a module that fails is recorded."""
@@ -614,3 +731,16 @@ def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch
     assert [c[:12] for c in calls] == ["Optimize des", "You still ha", "You still ha", "The optimiza", "opencode-exp"]
     assert (tmp_path / "run" / "opencode_session.json").is_file() and not (tmp_path / "run" / "_ochome").exists()
     assert (tmp_path / "run" / "opencode_stdout.jsonl").read_text().count("step_finish") == 4
+    assert "_reference_check" not in (tmp_path / "run" / "workspace" / "remaining_time").read_text()   # no references
+
+    calls.clear()                                                             # with a reference: nudges carry a check
+    ref = {"run": "sim_run", "path": "reference/sim_run/db", "name": "demo", "source": "/runs/sim_run/db",
+           "verification": {"schema": 2, "method": "cec", "spec": "golden"}, "best": None}
+    monkeypatch.setattr(slot_run, "_copy_reference_db", lambda root, key, ws: ref)
+    monkeypatch.setattr(slot_run, "render_slot_agents_md", lambda *a, **k: "# AGENTS.md\n")    # contract slots only
+    monkeypatch.setattr(slot_run, "reference_check", lambda *a, minute=None, **k: (f"Reference check {minute}\n", "l"))
+    slot_run.run_slot_agent(key, model="openrouter:fake/model", db=real.root, work_root=tmp_path / "run2",
+                            wall_clock_min=1, reference_db=["/runs/sim_run/db"])
+    assert [c.split("\n\n")[-1] for c in calls[1:3]] == ["Reference check 0\n", "Reference check 0\n"]
+    wrapper = (tmp_path / "run2" / "workspace" / "remaining_time").read_text()
+    assert str(tmp_path / "run2" / "_reference_check.txt") in wrapper

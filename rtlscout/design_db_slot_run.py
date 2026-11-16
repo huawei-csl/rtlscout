@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -484,12 +485,21 @@ def _reference_block(references: Sequence[Dict[str, Any]], ver: Dict[str, Any], 
     entries = "".join(_reference_entry(r, ver, spec_key) for r in references)
     use = (_reference_brief(references) if contract_arm(ver) == "lean"
            else "\nYou may use their designs as inspiration.\n")
+    objective = ver.get("objective")
+    from spire.design_db.annotate import rtlscout_system
+    setting = ver.get("rtlscout_metric")
+    checked = bool(objective) and any(_best_ranked(spec_key, objective, rtlscout_system(setting) if setting else None,
+                                                   r["source"], original=False) for r in references)
+    checks = (f"\nAt a third and at two thirds of your time, `./remaining_time` also prints a reference check: your "
+              f"best admitted design against the best design of these DBs, both ranked by `{objective}`: "
+              f"`{objective}` and the quantities it is computed from, each with the factor between the two.\n"
+              if checked else "")
     return f"""
 ## References: Design DBs of other runs on this slot
 
 Copies of other runs' Design DBs on this slot, for you to read:
 
-{entries}{use}"""
+{entries}{checks}{use}"""
 
 
 def render_contract_agents_md(info: Dict[str, Any], spec_key: str, *, source: str, db_root: Path,
@@ -668,6 +678,123 @@ def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, A
     best = {"design_id": rows[0]["design_id"], "value": rows[0][ver["objective"]]} if rows else None
     return {"run": run, "path": str(rel), "verification": ver, "name": names[0] if names else None, "source": str(src),
             "best": best}
+
+
+REFERENCE_CHECK_AT = (1 / 3, 2 / 3)        # from these fractions of the wall clock on, ./remaining_time shows a check
+REFERENCE_CHECK_FILE = "_reference_check.txt"                # in the run folder; its one line in `.line` beside it
+REFERENCE_CHECK_RETRY_S = 20
+
+
+def _check_quantities(objective: str) -> tuple:
+    """The quantities an objective is computed from, as `rank_designs` reports them (Spire's `metric_value`)."""
+    from spire.design_db.select import CYCLE_OBJECTIVES, NO_DELAY_OBJECTIVES, SYSTEM_OBJECTIVES
+    if objective in SYSTEM_OBJECTIVES:
+        return ("system_cycles", "system_area")
+    if objective in CYCLE_OBJECTIVES:
+        return ("area",) + (() if objective in NO_DELAY_OBJECTIVES else ("delay",)) + ("cycles",)
+    return ("area", "delay") if objective == "adp" else ()
+
+
+def _best_ranked(spec_key: str, objective: str, system: Optional[str], db: Any, *,
+                 original: bool = True) -> Optional[tuple]:
+    """The first design of a DB's ranking by `objective` in `system` (without the starting point unless `original`),
+    with the system the ranking used; None when nothing is ranked."""
+    from spire.design_db.select import rank_designs
+    try:
+        ranked = rank_designs(spec_key, objective, metric=system, db=db)
+    except DesignDBError:
+        return None
+    rows = [r for r in ranked["ranking"] if original or r.get("source") != "original"]
+    return (rows[0], ranked["metric"]) if rows else None
+
+
+def reference_check(spec_key: str, ver: Dict[str, Any], references: Sequence[Dict[str, Any]], candidate_root: Any, *,
+                    slot_ref: str, full_text: Path, minute: Optional[int] = None,
+                    total: Optional[int] = None) -> Optional[tuple]:
+    """The agent's best admitted design against the best design of the reference DBs, all ranked by this slot's
+    objective in this slot's measurement system: the objective and the quantities it is computed from, each with the
+    factor between the two, and the commands that print both; numbers only, no advice. Returns (text, one line naming
+    `full_text`), or None when the slot has no objective, nothing is ranked, or no reference DB has a design other
+    than its starting point measured that way."""
+    from spire.design_db.annotate import rtlscout_system
+    from spire.design_db.select import MEAN_CYCLE_OBJECTIVES
+    objective, setting = ver.get("objective"), ver.get("rtlscout_metric")
+    found = _best_ranked(spec_key, objective, rtlscout_system(setting) if setting else None, candidate_root) \
+        if objective else None
+    if not found:
+        return None
+    mine, system = found
+    refs = []
+    for r in references:
+        best = _best_ranked(spec_key, objective, system, r["source"], original=False)
+        if best:
+            refs.append((r, best[0]))
+    if not refs:
+        return None
+    ref, theirs = min(refs, key=lambda x: x[1][objective])
+    kind = {"lean": "proved", "sim": "observed, not proved"}
+
+    def shown(name: str, v: Any, verification: Dict[str, Any]) -> str:
+        s = str(v) if isinstance(v, int) else f"{v:.4g}"
+        if "cycles" in name:
+            s += (" (testbench mean)" if objective in MEAN_CYCLE_OBJECTIVES
+                  else f" ({kind.get(contract_arm(verification), 'observed')})")
+        return s
+    rows, factors = [], []
+    for name in _check_quantities(objective) + (objective,):
+        a, b = mine.get(name), theirs.get(name)
+        if a is None or b is None:
+            continue
+        f = f"{a / b:.2f}×" if b else "–"
+        rows.append(f"| {name} | {shown(name, a, ver)} | {shown(name, b, ref['verification'])} | {f} |")
+        factors.append(f"{name} {f}")
+    when = f"at minute {minute} of {total}" if minute is not None and total else "now"
+    yours = (f"`{mine['design_id']}`, the best design of this slot's candidate DB"
+             + (" (the starting point: nothing of yours is admitted yet)" if mine.get("source") == "original" else ""))
+    show = f"spire db show {slot_ref} --objective {objective} --metric {system}"
+    text = (f"Reference check {when}: your best admitted design against the best reference design, ranked by "
+            f"`{objective}`. Factor = yours / reference; above 1, the reference is better.\n\n"
+            f"- yours: {yours}\n- reference: `{theirs['design_id']}` in `{ref['path']}`\n\n"
+            f"| {system} | yours | reference | factor |\n|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
+            f"The values are in the `ranking` these commands print: `{show}` (yours: its first design) and "
+            f"`{show} --db {ref['path']}` (the reference: its first design other than the starting point).\n")
+    rest = f" ({', '.join(factors[:-1])})" if len(factors) > 1 else ""
+    line = (f"Reference check {when}: your best `{mine['design_id']}` against the reference `{theirs['design_id']}`: "
+            f"{factors[-1]}{rest}; the full check: `cat {full_text}`.")
+    return text, line
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
+def _schedule_reference_checks(check, workdir: Path, wall_s: int) -> List[threading.Timer]:
+    """From each fraction of REFERENCE_CHECK_AT on, `./remaining_time` shows a fresh reference check: a timer writes
+    it to the run folder (the full text once, its one line on every later call; see write_remaining_time_wrapper).
+    A failing check (e.g. a read during an insert) is tried twice more, 20 s apart, then logged and skipped; it never
+    stops the run."""
+    def write(frac: float) -> None:
+        for attempt in range(3):
+            try:
+                out = check(round(frac * wall_s / 60))
+                break
+            except Exception as exc:                                        # noqa: BLE001 - never stop the run
+                print(f"reference check at {frac:.2f} of the wall clock failed: {exc}", file=sys.stderr)
+                if attempt == 2:
+                    return
+                time.sleep(REFERENCE_CHECK_RETRY_S)
+        if out:                                          # the line first: the full text is what marks a new check
+            _write_atomic((workdir / REFERENCE_CHECK_FILE).with_suffix(".line"), out[1] + "\n")
+            _write_atomic(workdir / REFERENCE_CHECK_FILE, out[0])
+    timers = []
+    for frac in REFERENCE_CHECK_AT:
+        t = threading.Timer(frac * wall_s, write, args=(frac,))
+        t.daemon = True
+        t.start()
+        timers.append(t)
+    return timers
 
 
 def _copy_slot_db(real: DesignDB, spec_key: str, root: Path) -> DesignDB:
@@ -963,7 +1090,8 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     yolo = os.environ.get("RTLSCOUT_OPENCODE_YOLO") == "1" or not getattr(sandbox, "runs_in_process", True)
     (workspace / "opencode.json").write_text(json.dumps(render_slot_opencode_config(model_arg, yolo), indent=2))
     provision_design_db_skills(workspace)
-    write_remaining_time_wrapper(SimpleNamespace(workdir=workdir, workspace=workspace))
+    write_remaining_time_wrapper(SimpleNamespace(workdir=workdir, workspace=workspace),
+                                 check=(workdir / REFERENCE_CHECK_FILE).resolve() if references else None)
 
     env: Dict[str, str] = {"SPIREHDL_DB_PATH": str(candidate_db.root), "HOME": str((workdir / "_ochome").resolve())}
     Path(env["HOME"]).mkdir(exist_ok=True)
@@ -984,6 +1112,12 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     inner = f'exec {shlex.quote(opencode_bin)} run{skip_perm} --format json -m {model_arg} --agent rtl "$1"'
     wall_s = int(wall_clock_min * 60)
     (workdir / "_deadline_epoch").write_text(str(int(time.time() + wall_s)) if wall_s else "0")
+    check_file = (workdir / REFERENCE_CHECK_FILE).resolve()
+
+    def check(minute: Optional[int]) -> Optional[tuple]:
+        return reference_check(spec_key, info["verification"], references, candidate_db.root, slot_ref=slot_ref,
+                               full_text=check_file, minute=minute, total=round(wall_s / 60))
+    timers = _schedule_reference_checks(check, workdir, wall_s) if references and wall_s else []
     t0 = time.time()
     res = sandbox.run_command(["bash", "-c", inner, "opencode-rtl-slot", kickoff],
                               SandboxSpec(workdir=workspace, network="provider",
@@ -1000,11 +1134,21 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
                                                limits=RunLimits(wall_clock_s=max(1, timeout_s)),
                                                env={**env, **orch_env}, mounts_ro=orch_mounts_ro))
 
+    def nudge_prompt() -> str:                           # with references: the nudge carries a fresh check
+        try:
+            out = check(round((time.time() - t0) / 60)) if references else None
+        except Exception as exc:                                            # noqa: BLE001 - never stop the run
+            print(f"reference check for a nudge failed: {exc}", file=sys.stderr)
+            out = None
+        return SLOT_NUDGE_PROMPT + (f"\n\n{out[0]}" if out else "")
+
     nudges = 0                                           # nudge until the deadline; a quiet round is not "done"
     while (oc_session and deadline is not None and not res.timed_out and nudges < NUDGE_MAX_ROUNDS
            and deadline - time.time() > NUDGE_MIN_REMAINING_S):
-        res = _continue(SLOT_NUDGE_PROMPT, int(deadline - time.time()))
+        res = _continue(nudge_prompt(), int(deadline - time.time()))
         transcript.append(res.stdout or ""); nudges += 1
+    for t in timers:
+        t.cancel()
     agent_s = round(time.time() - t0, 1)
     stop_reason = "timeout" if res.timed_out else ("completed" if res.returncode == 0 else "error")
     summary_ok = False
