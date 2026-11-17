@@ -44,7 +44,7 @@ one valid design admitted, compare several candidates by cost and prove only one
 ## The gate, in order
 
 1. Translates your netlist to `D<hash>_Circuit.lean` (`State`, `init`, `next`, `out`, `machine`; `stateBits`,
-   `flipBit` when the slot says `state_addressing`).
+   `flipBit` when the slot says `state_addressing`; see "Registers without reset" for designs that have them).
 2. Fills the statement, builds your proof, audits the axioms: no `sorry`, no `axiom`; `bv_decide` is fine.
 3. Runs the slot's `tb.sv` (its default run and its `testbench_checks`, e.g. an adversarial environment whose cycle
    limit may be `<WORST_CYCLES>`). A proven design that fails it is rejected as `TestbenchDisagrees`: that points to a
@@ -60,6 +60,15 @@ one valid design admitted, compare several candidates by cost and prove only one
 - Admitted designs' `D…_Circuit.lean` / `D…_Proof.lean`: importable, reusable like the golden's.
 
 Never edit the frozen files; only your proof file is yours.
+
+## Registers without reset
+
+With `Register(..., reset=False)` in your design, `D<hash>_Circuit.lean` has `structure Unreset` (one field per such
+register), `initFrom (u : Unreset)` and `machineFrom (u : Unreset)` instead of `init` and `machine`. The statement
+becomes `∀ u : D<hash>_Circuit.Unreset, …` with `(D<hash>_Circuit.machineFrom u)` in place of `machine`: the design
+must be correct whatever those registers hold after reset. Begin with `intro u`. Your invariant must hold at
+`initFrom u` for every `u`, so it may describe such a register only once the design has written it (e.g. behind a
+valid bit or a counter that is reset).
 
 ## Read the golden's proof: it is the template
 
