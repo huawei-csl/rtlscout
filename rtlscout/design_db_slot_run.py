@@ -477,14 +477,43 @@ Work in this order:
 """
 
 
+def _sim_reference_brief(references: Sequence[Dict[str, Any]]) -> str:
+    """What a testbench slot's agent is asked to do with the reference DBs: improve upon their best design, starting
+    from it. When that design is not proved, the best proved design is named as a secondary reference."""
+    def score(r: Dict[str, Any]) -> Optional[float]:
+        return (r.get("best") or {}).get("value")
+    scored = sorted((r for r in references if score(r) is not None), key=score)
+    if not scored:
+        return "\nYou may use their designs as inspiration.\n"
+    top, objective = scored[0], scored[0]["verification"].get("objective")
+    design = top["best"]["design_id"]
+    proved = ([r for r in scored[1:] if contract_arm(r["verification"]) == "lean"]
+              if contract_arm(top["verification"]) != "lean" and score(top) else [])
+    second = (f" As a secondary reference there are proved designs: the best is `{proved[0]['best']['design_id']}` (in "
+              f"`{proved[0]['path']}`), but with a {score(proved[0]) / score(top):.1f} times worse {objective} of "
+              f"{score(proved[0]):.4g}." if proved else "")
+    also = f", and of `{proved[0]['best']['design_id']}`" if proved else ""
+    return f"""
+**The goal of this run is to improve upon the {objective} of `{design}` (in `{top['path']}`), the best design of this
+DB: {objective} {score(top):.4g}.** Carry over their ideas.{second}
+
+Work in this order:
+
+1. Read the `design.py` of `{design}` and of the next few designs of `{top['path']}`{also}. Write down ideas that make
+   them cheaper: the schedule, how many requests are outstanding, the buffers, the arithmetic.
+2. Insert `{design}`, or the closest variant that passes this slot's testbench, so that your best admitted design
+   starts at its score.
+3. Then improve upon it with variants of your own.
+"""
+
+
 def _reference_block(references: Sequence[Dict[str, Any]], ver: Dict[str, Any], spec_key: str) -> str:
     """The section on other runs' Design DBs in the workspace: one entry per DB, then what to do with them (a Lean
-    slot: `_reference_brief`; a testbench slot: inspiration)."""
+    slot: `_reference_brief`; a testbench slot: `_sim_reference_brief`)."""
     if not references:
         return ""
     entries = "".join(_reference_entry(r, ver, spec_key) for r in references)
-    use = (_reference_brief(references) if contract_arm(ver) == "lean"
-           else "\nYou may use their designs as inspiration.\n")
+    use = _reference_brief(references) if contract_arm(ver) == "lean" else _sim_reference_brief(references)
     objective = ver.get("objective")
     from spire.design_db.annotate import rtlscout_system
     setting = ver.get("rtlscout_metric")

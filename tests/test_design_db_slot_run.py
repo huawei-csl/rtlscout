@@ -317,6 +317,34 @@ def test_reference_db_copied_into_workspace(tmp_path):
     assert not (tmp_path / "nothing").exists()
 
 
+def test_sim_reference_brief():
+    """A testbench slot with references: improve upon the best reference design, starting from it; when that design is
+    not proved, the best proved design is a secondary reference. Without a measured reference: inspiration."""
+    from rtlscout.design_db_slot_run import _reference_block, _sim_reference_brief
+    sim = {"schema": 2, "spec": "contract", "method": "sim", "objective": "warp"}
+    ref_sim = {"run": "sim_run", "path": "reference/sim_run/db", "name": "accel", "source": "/runs/sim_run/db",
+               "verification": sim, "best": {"design_id": "agent:x:aaaa", "value": 32191534.96}}
+    ref_lean = {"run": "lean_run", "path": "reference/lean_run/db", "name": "accel", "source": "/runs/lean_run/db",
+                "verification": {**sim, "method": "lean"}, "best": {"design_id": "agent:x:bbbb", "value": 125946121.1}}
+    assert _sim_reference_brief([ref_lean, ref_sim]) == (
+        "\n**The goal of this run is to improve upon the warp of `agent:x:aaaa` (in `reference/sim_run/db`), the best "
+        "design of this\nDB: warp 3.219e+07.** Carry over their ideas. As a secondary reference there are proved "
+        "designs: the best is `agent:x:bbbb` (in `reference/lean_run/db`), but with a 3.9 times worse warp of "
+        "1.259e+08.\n\nWork in this order:\n\n"
+        "1. Read the `design.py` of `agent:x:aaaa` and of the next few designs of `reference/sim_run/db`, and of "
+        "`agent:x:bbbb`. Write down ideas that make\n   them cheaper: the schedule, how many requests are outstanding, "
+        "the buffers, the arithmetic.\n"
+        "2. Insert `agent:x:aaaa`, or the closest variant that passes this slot's testbench, so that your best admitted "
+        "design\n   starts at its score.\n"
+        "3. Then improve upon it with variants of your own.\n")
+    proved_best = _sim_reference_brief([{**ref_lean, "best": {"design_id": "agent:x:bbbb", "value": 1.0e7}}, ref_sim])
+    assert ("improve upon the warp of `agent:x:bbbb` (in `reference/lean_run/db`)" in proved_best
+            and "secondary" not in proved_best and ", and of" not in proved_best)
+    assert _sim_reference_brief([{**ref_sim, "best": None}]) == "\nYou may use their designs as inspiration.\n"
+    md = _reference_block([ref_sim, ref_lean], sim, "k" * 64)
+    assert "**The goal of this run is to improve upon the warp" in md and "inspiration" not in md
+
+
 def test_reference_check(monkeypatch):
     """One line: the agent's best against the best reference design, both ranked by this slot's objective in its
     measurement system, as the factor of the objective; for any objective. Nothing without a ranked candidate DB or a
