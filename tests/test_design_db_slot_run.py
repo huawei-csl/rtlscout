@@ -322,7 +322,8 @@ def test_reference_check(monkeypatch):
     measurement system, as the factor of the objective; for any objective. Nothing without a ranked candidate DB or a
     reference design beyond its starting point."""
     import spire.design_db.select as select
-    from rtlscout.design_db_slot_run import _reference_block, reference_check
+    from rtlscout.design_db_slot_run import _reference_block
+    from rtlscout.reference_check import reference_check
     lean = {"schema": 2, "spec": "contract", "method": "lean", "objective": "warp",
             "rtlscout_metric": {"name": "area", "technology": "asap7", "target_delay": 500}}
     sim = {**lean, "method": "sim", "objective": "arp"}                     # its own ranking does not matter here
@@ -370,52 +371,53 @@ def test_reference_check(monkeypatch):
     assert check(lean, refs=[{**ref_sim, "source": "/runs/empty/db"}]) is None
     assert check({**lean, "objective": None}) is None
     md = _reference_block([{**ref_sim, "run": "sim_run", "name": "accel", "best": None}], lean, "k" * 64)
-    assert ("From a third of your time on, `./remaining_time` prints one more line: the factor on `warp` between your "
-            "best admitted design and the best design of these DBs, updated at two thirds.") in md
+    assert ("`./remaining_time` prints one more line: the current factor on `warp` between your best admitted design "
+            "and the best design of these DBs.") in md
     designs["/cand"] = []
     assert check(lean) is None
 
 
-def test_reference_checks_reach_remaining_time(tmp_path, monkeypatch):
-    """A timer writes the check's line into the run folder; ./remaining_time prints it under the time left on every
-    call; a failing check writes nothing and raises nothing."""
+def test_reference_check_reaches_remaining_time(tmp_path, monkeypatch, capsys):
+    """./remaining_time runs the check on every call and prints its line under the time left; a failing check prints
+    nothing and fails nothing. The check's command takes the slot's settings from the candidate DB and the references
+    from their copies in the workspace."""
     import subprocess
-    import rtlscout.design_db_slot_run as slot_run
+    import spire.design_db.select as select
+    from spire.design_db import DesignDB
+    from rtlscout.design_db_slot_run import reference_check_command
     from rtlscout.opencode_backend import write_remaining_time_wrapper
+    from rtlscout.reference_check import main
     from types import SimpleNamespace
     run, ws = tmp_path / "run", tmp_path / "run" / "workspace"
     ws.mkdir(parents=True)
     (run / "_deadline_epoch").write_text("9999999999")
-    check = run / slot_run.REFERENCE_CHECK_FILE
-    w = write_remaining_time_wrapper(SimpleNamespace(workdir=run, workspace=ws), check=check)
 
-    def call() -> str:
-        return subprocess.run([str(w)], capture_output=True, text=True, check=True).stdout
-    assert call().startswith("Remaining wall-clock budget") and len(call().splitlines()) == 1    # no check yet
-    monkeypatch.setattr(slot_run, "REFERENCE_CHECK_AT", (0.0,))
-    for t in slot_run._schedule_reference_checks(lambda: "one line", run, 60):
-        t.join()
-    assert call().splitlines()[1:] == ["one line"] and call().splitlines()[1:] == ["one line"]   # on every call
-    check.unlink()
+    def call(check) -> list:
+        w = write_remaining_time_wrapper(SimpleNamespace(workdir=run, workspace=ws), check=check)
+        p = subprocess.run([str(w)], capture_output=True, text=True, check=True)
+        assert p.stdout.startswith("Remaining wall-clock budget") and not p.stderr
+        return p.stdout.splitlines()[1:]
+    assert call(None) == [] and call("echo one line") == ["one line"]
+    assert call("sh -c 'echo index half written >&2; exit 1'") == []          # a read during an insert: no line
 
-    monkeypatch.setattr(slot_run, "REFERENCE_CHECK_RETRY_S", 0)
-    tries = []
-
-    def fail():
-        tries.append(1)
-        raise RuntimeError("no ranking")
-    for t in slot_run._schedule_reference_checks(fail, run, 60):
-        t.join()
-    assert len(tries) == 3 and not check.exists() and len(call().splitlines()) == 1
-
-    def flaky():                                                              # a read during an insert, then fine
-        tries.append(1)
-        if len(tries) == 4:
-            raise ValueError("index half written")
-        return "line after a retry"
-    for t in slot_run._schedule_reference_checks(flaky, run, 60):
-        t.join()
-    assert len(tries) == 5 and call().splitlines()[1:] == ["line after a retry"]
+    key = "k" * 64
+    cand = DesignDB(tmp_path / "cand")
+    (cand.slot_dir(key) / "designs").mkdir(parents=True)
+    cand.write_json(cand.slot_dir(key) / "verification.json",
+                    {"schema": 2, "method": "lean", "spec": "contract", "objective": "area"})
+    cmd = reference_check_command(key, Path(cand.root), ws, [{"path": "reference/r/db"}])
+    assert cmd.endswith(f"python3 -m rtlscout.reference_check {key} {cand.root} {ws} reference/r/db")
+    assert "${RTLSCOUT_REPO:-" in cmd                                          # the container's repo mount first
+    p = subprocess.run([sys.executable, "-B", "-m", "rtlscout.reference_check", key, str(cand.root), str(ws),
+                        "reference/r/db"], capture_output=True, text=True)
+    assert (p.returncode, p.stdout) == (0, "")                                 # nothing ranked yet: no line
+    rows = {str(cand.root): [{"design_id": "agent:a:1", "source": "agent:a", "area": 200.0}],
+            str(ws / "reference" / "r" / "db"): [{"design_id": "agent:b:2", "source": "agent:b", "area": 100.0}]}
+    monkeypatch.setattr(select, "rank_designs",
+                        lambda k, objective, metric=None, db=None: {"metric": None, "ranking": rows.get(str(db), [])})
+    assert main([key, str(cand.root), str(ws), "reference/r/db"]) == 0
+    assert capsys.readouterr().out == ("Your best admitted design against reference in `area` is 2.00x worse "
+                                       "(reference: `agent:b:2` in `reference/r/db`)\n")
 
 
 def test_promotion_admits_lean_modules_in_order(tmp_path, monkeypatch):
@@ -715,7 +717,7 @@ def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch
     assert [c[:12] for c in calls] == ["Optimize des", "You still ha", "You still ha", "The optimiza", "opencode-exp"]
     assert (tmp_path / "run" / "opencode_session.json").is_file() and not (tmp_path / "run" / "_ochome").exists()
     assert (tmp_path / "run" / "opencode_stdout.jsonl").read_text().count("step_finish") == 4
-    assert "_reference_check" not in (tmp_path / "run" / "workspace" / "remaining_time").read_text()   # no references
+    assert "reference_check" not in (tmp_path / "run" / "workspace" / "remaining_time").read_text()   # no references
 
     calls.clear()                                                             # with a reference: nudges carry a check
     ref = {"run": "sim_run", "path": "reference/sim_run/db", "name": "demo", "source": "/runs/sim_run/db",
@@ -727,4 +729,4 @@ def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch
                             wall_clock_min=1, reference_db=["/runs/sim_run/db"])
     assert [c.split("\n\n")[-1] for c in calls[1:3]] == ["Your best admitted design against reference"] * 2
     wrapper = (tmp_path / "run2" / "workspace" / "remaining_time").read_text()
-    assert str(tmp_path / "run2" / "_reference_check.txt") in wrapper
+    assert "python3 -m rtlscout.reference_check" in wrapper and "reference/sim_run/db 2>/dev/null || true" in wrapper

@@ -15,7 +15,6 @@ import re
 import shlex
 import shutil
 import sys
-import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +30,7 @@ from rtlscout.design_db_skills import provision_design_db_skills
 from rtlscout.opencode_backend import (NUDGE_MIN_REMAINING_S, SUMMARY_TURN_TIMEOUT_S, _PROVIDER_ENV,
                                    _extract_session_id, _permissions, _preserve_session_store,
                                    write_remaining_time_wrapper)
+from rtlscout.reference_check import _best_ranked, reference_check
 
 # The agent handed back before the wall clock ran out: continue its session until the budget is used up.
 NUDGE_MAX_ROUNDS = 40                                        # runaway guard only; the wall clock is the real limit
@@ -490,9 +490,8 @@ def _reference_block(references: Sequence[Dict[str, Any]], ver: Dict[str, Any], 
     setting = ver.get("rtlscout_metric")
     checked = bool(objective) and any(_best_ranked(spec_key, objective, rtlscout_system(setting) if setting else None,
                                                    r["source"], original=False) for r in references)
-    checks = (f"\nFrom a third of your time on, `./remaining_time` prints one more line: the factor on `{objective}` "
-              f"between your best admitted design and the best design of these DBs, updated at two thirds.\n"
-              if checked else "")
+    checks = (f"\n`./remaining_time` prints one more line: the current factor on `{objective}` between your best "
+              f"admitted design and the best design of these DBs.\n" if checked else "")
     return f"""
 ## References: Design DBs of other runs on this slot
 
@@ -679,82 +678,14 @@ def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, A
             "best": best}
 
 
-REFERENCE_CHECK_AT = (1 / 3, 2 / 3)        # from these fractions of the wall clock on, ./remaining_time shows a check
-REFERENCE_CHECK_FILE = "_reference_check.txt"                # in the run folder: the check's one line
-REFERENCE_CHECK_RETRY_S = 20
-
-
-def _best_ranked(spec_key: str, objective: str, system: Optional[str], db: Any, *,
-                 original: bool = True) -> Optional[tuple]:
-    """The first design of a DB's ranking by `objective` in `system` (without the starting point unless `original`),
-    with the system the ranking used; None when nothing is ranked."""
-    from spire.design_db.select import rank_designs
-    try:
-        ranked = rank_designs(spec_key, objective, metric=system, db=db)
-    except DesignDBError:
-        return None
-    rows = [r for r in ranked["ranking"] if original or r.get("source") != "original"]
-    return (rows[0], ranked["metric"]) if rows else None
-
-
-def reference_check(spec_key: str, ver: Dict[str, Any], references: Sequence[Dict[str, Any]],
-                    candidate_root: Any) -> Optional[str]:
-    """One line: the agent's best admitted design against the best design of the reference DBs, all ranked by this
-    slot's objective in this slot's measurement system, as the factor between their objective values, and which
-    reference design that is; no advice. None when the slot has no objective, nothing is ranked, or no reference DB
-    has a design other than its starting point measured that way."""
-    from spire.design_db.annotate import rtlscout_system
-    objective, setting = ver.get("objective"), ver.get("rtlscout_metric")
-    found = _best_ranked(spec_key, objective, rtlscout_system(setting) if setting else None, candidate_root) \
-        if objective else None
-    if not found:
-        return None
-    mine, system = found
-    refs = []
-    for r in references:
-        best = _best_ranked(spec_key, objective, system, r["source"], original=False)
-        if best:
-            refs.append((r, best[0]))
-    if not refs:
-        return None
-    ref, theirs = min(refs, key=lambda x: x[1][objective])
-    a, b = mine[objective], theirs[objective]
-    verdict = (f"{a / b:.2f}x worse" if a > b and b else f"{b / a:.2f}x better" if a < b and a
-               else "worse" if a > b else "better" if a < b else "equal")
-    start = " (the starting point: nothing of yours is admitted yet)" if mine.get("source") == "original" else ""
-    return (f"Your best admitted design{start} against reference in `{objective}` is {verdict} "
-            f"(reference: `{theirs['design_id']}` in `{ref['path']}`)")
-
-
-def _write_atomic(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text)
-    os.replace(tmp, path)
-
-
-def _schedule_reference_checks(check, workdir: Path, wall_s: int) -> List[threading.Timer]:
-    """From each fraction of REFERENCE_CHECK_AT on, `./remaining_time` shows a fresh reference check: a timer writes
-    its line to the run folder, and every later call prints it (see write_remaining_time_wrapper). A failing check
-    (e.g. a read during an insert) is tried twice more, 20 s apart, then logged and skipped; it never stops the run."""
-    def write(frac: float) -> None:
-        for attempt in range(3):
-            try:
-                out = check()
-                break
-            except Exception as exc:                                        # noqa: BLE001 - never stop the run
-                print(f"reference check at {frac:.2f} of the wall clock failed: {exc}", file=sys.stderr)
-                if attempt == 2:
-                    return
-                time.sleep(REFERENCE_CHECK_RETRY_S)
-        if out:
-            _write_atomic(workdir / REFERENCE_CHECK_FILE, out + "\n")
-    timers = []
-    for frac in REFERENCE_CHECK_AT:
-        t = threading.Timer(frac * wall_s, write, args=(frac,))
-        t.daemon = True
-        t.start()
-        timers.append(t)
-    return timers
+def reference_check_command(spec_key: str, candidate_root: Path, workspace: Path,
+                            references: Sequence[Dict[str, Any]]) -> str:
+    """The shell command `./remaining_time` runs on every call to print the reference check (rtlscout.reference_check)
+    in the agent's container: RTLScout on the path as the container's `spire` command puts it (`$RTLSCOUT_REPO`),
+    else this checkout."""
+    here = Path(__file__).resolve().parent.parent
+    return (f'PYTHONPATH="${{PYTHONPATH:+$PYTHONPATH:}}${{RTLSCOUT_REPO:-{here}}}" python3 -m rtlscout.reference_check '
+            + shlex.join([spec_key, str(candidate_root), str(workspace), *(r["path"] for r in references)]))
 
 
 def _copy_slot_db(real: DesignDB, spec_key: str, root: Path) -> DesignDB:
@@ -1042,8 +973,8 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     yolo = os.environ.get("RTLSCOUT_OPENCODE_YOLO") == "1" or not getattr(sandbox, "runs_in_process", True)
     (workspace / "opencode.json").write_text(json.dumps(render_slot_opencode_config(model_arg, yolo), indent=2))
     provision_design_db_skills(workspace)
-    write_remaining_time_wrapper(SimpleNamespace(workdir=workdir, workspace=workspace),
-                                 check=(workdir / REFERENCE_CHECK_FILE).resolve() if references else None)
+    write_remaining_time_wrapper(SimpleNamespace(workdir=workdir, workspace=workspace), check=reference_check_command(
+        spec_key, Path(candidate_db.root).resolve(), workspace, references) if references else None)
 
     env: Dict[str, str] = {"SPIREHDL_DB_PATH": str(candidate_db.root), "HOME": str((workdir / "_ochome").resolve())}
     Path(env["HOME"]).mkdir(exist_ok=True)
@@ -1067,7 +998,6 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
 
     def check() -> Optional[str]:
         return reference_check(spec_key, info["verification"], references, candidate_db.root)
-    timers = _schedule_reference_checks(check, workdir, wall_s) if references and wall_s else []
     t0 = time.time()
     res = sandbox.run_command(["bash", "-c", inner, "opencode-rtl-slot", kickoff],
                               SandboxSpec(workdir=workspace, network="provider",
@@ -1097,8 +1027,6 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
            and deadline - time.time() > NUDGE_MIN_REMAINING_S):
         res = _continue(nudge_prompt(), int(deadline - time.time()))
         transcript.append(res.stdout or ""); nudges += 1
-    for t in timers:
-        t.cancel()
     agent_s = round(time.time() - t0, 1)
     stop_reason = "timeout" if res.timed_out else ("completed" if res.returncode == 0 else "error")
     summary_ok = False
