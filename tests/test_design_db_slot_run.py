@@ -137,8 +137,9 @@ def test_contract_slot_agents_md(tmp_path):
             "testbench, without proofs: their cycles were observed, not proved. Its best design is `agent:x:aaaa`, "
             "warp 3.2e+07.") in md
     assert ("**The GOAL of this run is to reach or improve upon the warp of the testbench-gated design\n"
-            "`agent:x:aaaa` (in `reference/sim_run/db`) with a proved design.** Carry the testbench-gated designs "
-            "over\nand prove them, even if that means writing a proof from scratch: the reward towards the objective "
+            "`agent:x:aaaa` (in `reference/sim_run/db`) with a proved design.** It scores a warp of 3.2e+07 (that is "
+            "your target). Carry the testbench-gated designs over\nand prove them, even if that means writing a "
+            "proof from scratch: the reward towards the objective "
             "is high. Staying close to the provided starting point yields far lower improvements.") in md
     assert "bring it under proof" not in md and "inspiration" not in md and "times better" not in md   # Lean slots only
     assert "1. Now, before you write a design: load the skills `design-db-contract-proof`, `design-db-booth-heap`" in md
@@ -156,7 +157,8 @@ def test_contract_slot_agents_md(tmp_path):
     assert ("- `reference/lean_run/db`: a copy of the Design DB of the run `lean_run`. Its `verification.json` has "
             "this slot's method and ranking. Its designs are proved") in both
     assert ("with a proved design.** It scores 4.0 times better on `warp` than the best proved design "
-            "(`agent:x:bbbb` in `reference/lean_run/db`). Carry the testbench-gated designs over\nand prove them, "
+            "(`agent:x:bbbb` in `reference/lean_run/db`), at a warp of 3.2e+07 (that is your target). Carry the "
+            "testbench-gated designs over\nand prove them, "
             "even if that means writing a proof from scratch: the reward towards the objective is high. Staying "
             "close to the provided starting point gives results in the range of that proved design: not "
             "competitive with the testbench-gated run, however much you polish them.\n") in both

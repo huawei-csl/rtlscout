@@ -449,8 +449,10 @@ def _reference_brief(references: Sequence[Dict[str, Any]]) -> str:
         return ("\nThe proved designs show how this slot's contract has been proved; import or adapt their proofs, and "
                 "carry their ideas over.\n")
     sim, objective = sims[0], sims[0]["verification"].get("objective")
+    target = f"{objective} of {score(sim):.4g} (that is your target)."
     better = (f" It scores {score(leans[0]) / score(sim):.1f} times better on `{objective}` than the best proved "
-              f"design (`{leans[0]['best']['design_id']}` in `{leans[0]['path']}`)." if leans else "")
+              f"design (`{leans[0]['best']['design_id']}` in `{leans[0]['path']}`), at a {target}" if leans
+              else f" It scores a {target}")
     stay = ("Staying close to the provided starting point gives results in the range of that proved design: not "
             "competitive with the testbench-gated run, however much you polish them." if leans else
             "Staying close to the provided starting point yields far lower improvements.")
