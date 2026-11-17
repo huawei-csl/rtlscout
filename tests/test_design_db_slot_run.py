@@ -318,9 +318,9 @@ def test_reference_db_copied_into_workspace(tmp_path):
 
 
 def test_reference_check(monkeypatch):
-    """The agent's best against the best reference design, all ranked by this slot's objective in its measurement
-    system: the objective and the quantities it is computed from, each with its factor, and the commands that print
-    them; for any objective. Nothing without a ranked candidate DB or a reference design beyond its starting point."""
+    """One line: the agent's best against the best reference design, both ranked by this slot's objective in its
+    measurement system, as the factor of the objective; for any objective. Nothing without a ranked candidate DB or a
+    reference design beyond its starting point."""
     import spire.design_db.select as select
     from rtlscout.design_db_slot_run import _reference_block, reference_check
     lean = {"schema": 2, "spec": "contract", "method": "lean", "objective": "warp",
@@ -348,49 +348,37 @@ def test_reference_check(monkeypatch):
         return {"objective": objective, "metric": "asap7", "ranking": rows, "unmeasured": []}
     monkeypatch.setattr(select, "rank_designs", rank)
 
-    def check(ver, refs=(ref_lean, ref_sim), **kw):
-        return reference_check("k" * 64, ver, list(refs), "/cand", slot_ref="accel_core",
-                               full_text=Path("/run/_reference_check.txt"), **kw)
-    text, line = check(lean, minute=40, total=120)
+    def check(ver, refs=(ref_lean, ref_sim)):
+        return reference_check("k" * 64, ver, list(refs), "/cand")
+    line = check(lean)
     assert calls[:3] == [("warp", "asap7", "/cand"), ("warp", "asap7", "/runs/lean_run/db"),
                          ("warp", "asap7", "/runs/sim_run/db")]                  # all by this slot's objective
-    assert text.startswith("Reference check at minute 40 of 120: your best admitted design against the best reference "
-                           "design, ranked by `warp`.")
-    assert "- reference: `agent:x:aaaa` in `reference/sim_run/db`" in text   # the better one, past its starting point
-    assert "| area | 200 | 160 | 1.25× |" in text and "| delay | 320 | 200 | 1.60× |" in text
-    assert "| cycles | 1000 (proved) | 1000 (observed, not proved) | 1.00× |" in text
-    assert "| warp | 6.4e+07 | 3.2e+07 | 2.00× |" in text and "system_area" not in text
-    assert ("`spire db show accel_core --objective warp --metric asap7` (yours: its first design) and `spire db show "
-            "accel_core --objective warp --metric asap7 --db reference/sim_run/db` (the reference: its first design "
-            "other than the starting point)") in text
-    assert line == ("Reference check at minute 40 of 120: your best `agent:rtl-slot:cccc` against the reference "
-                    "`agent:x:aaaa`: warp 2.00× (area 1.25×, delay 1.60×, cycles 1.00×); the full check: "
-                    "`cat /run/_reference_check.txt`.")
-    text, _ = check({**lean, "objective": "arp"})
-    assert text.startswith("Reference check now:")
-    assert "| cycles | 1000 (testbench mean) | 1000 (testbench mean) |" in text
-    text, line = check({**lean, "objective": "wacp"})
-    assert "| delay |" not in text and "| wacp | 2e+05 | 1.6e+05 | 1.25× |" in text
-    text, line = check({**lean, "objective": "swacp"})
-    assert "| system_cycles | 1340 (proved) | 1320 (observed, not proved) | 1.02× |" in text
-    assert "| system_area | 1.6e+04 | 1.55e+04 | 1.03× |" in text and "| area |" not in text
-    _, line = check({**lean, "objective": "area"})
-    assert "area 1.25×; the full check" in line                                 # the objective alone
+    assert line == ("Your best admitted design against reference in `warp` is 2.00x worse (reference: `agent:x:aaaa` "
+                    "in `reference/sim_run/db`)")                         # the better one, past its starting point
+    assert "in `arp` is 2.00x worse" in check({**lean, "objective": "arp"})
+    assert "in `wacp` is 1.25x worse" in check({**lean, "objective": "wacp"})
+    assert "in `swacp` is 1.05x worse" in check({**lean, "objective": "swacp"})
+    area = {**lean, "objective": "area"}
+    assert "in `area` is 1.25x worse" in check(area)
+    designs["/cand"][0]["area"] = 128.0
+    assert "in `area` is 1.25x better" in check(area)
+    designs["/cand"][0]["area"] = 160.0
+    assert "in `area` is equal" in check(area)
     designs["/cand"] = [start]
-    text, _ = check(lean)
-    assert "`original:0000`, the best design of this slot's candidate DB (the starting point: nothing of yours" in text
+    assert check(lean).startswith("Your best admitted design (the starting point: nothing of yours is admitted yet) "
+                                  "against reference in `warp` is 25.31x worse")
     assert check(lean, refs=[{**ref_sim, "source": "/runs/empty/db"}]) is None
     assert check({**lean, "objective": None}) is None
     md = _reference_block([{**ref_sim, "run": "sim_run", "name": "accel", "best": None}], lean, "k" * 64)
-    assert ("`./remaining_time` also prints a reference check: your best admitted design against the best design of "
-            "these DBs, both ranked by `warp`: `warp` and the quantities it is computed from") in md
+    assert ("From a third of your time on, `./remaining_time` prints one more line: the factor on `warp` between your "
+            "best admitted design and the best design of these DBs, updated at two thirds.") in md
     designs["/cand"] = []
     assert check(lean) is None
 
 
 def test_reference_checks_reach_remaining_time(tmp_path, monkeypatch):
-    """A timer writes the check into the run folder; ./remaining_time prints it in full once per new check and its
-    one line on the calls in between; a failing check writes nothing and raises nothing."""
+    """A timer writes the check's line into the run folder; ./remaining_time prints it under the time left on every
+    call; a failing check writes nothing and raises nothing."""
     import subprocess
     import rtlscout.design_db_slot_run as slot_run
     from rtlscout.opencode_backend import write_remaining_time_wrapper
@@ -405,33 +393,29 @@ def test_reference_checks_reach_remaining_time(tmp_path, monkeypatch):
         return subprocess.run([str(w)], capture_output=True, text=True, check=True).stdout
     assert call().startswith("Remaining wall-clock budget") and len(call().splitlines()) == 1    # no check yet
     monkeypatch.setattr(slot_run, "REFERENCE_CHECK_AT", (0.0,))
-    def ok(minute):
-        return f"Check at minute {minute}\n\n| table |\n", "one line"
-    for t in slot_run._schedule_reference_checks(ok, run, 60):
+    for t in slot_run._schedule_reference_checks(lambda: "one line", run, 60):
         t.join()
-    assert "Check at minute 0\n\n| table |" in call() and call().splitlines()[1:] == ["one line"]
-    check.write_text("Check at minute 80\n")                                  # the next check: in full again, once
-    assert "Check at minute 80" in call() and call().splitlines()[1:] == ["one line"]
-    check.unlink(); check.with_suffix(".line").unlink()
+    assert call().splitlines()[1:] == ["one line"] and call().splitlines()[1:] == ["one line"]   # on every call
+    check.unlink()
 
     monkeypatch.setattr(slot_run, "REFERENCE_CHECK_RETRY_S", 0)
     tries = []
 
-    def fail(minute):
-        tries.append(minute)
+    def fail():
+        tries.append(1)
         raise RuntimeError("no ranking")
     for t in slot_run._schedule_reference_checks(fail, run, 60):
         t.join()
     assert len(tries) == 3 and not check.exists() and len(call().splitlines()) == 1
 
-    def flaky(minute):                                                        # a read during an insert, then fine
-        tries.append(minute)
+    def flaky():                                                              # a read during an insert, then fine
+        tries.append(1)
         if len(tries) == 4:
             raise ValueError("index half written")
-        return "Check after a retry\n", "one line"
+        return "line after a retry"
     for t in slot_run._schedule_reference_checks(flaky, run, 60):
         t.join()
-    assert len(tries) == 5 and "Check after a retry" in call()
+    assert len(tries) == 5 and call().splitlines()[1:] == ["line after a retry"]
 
 
 def test_promotion_admits_lean_modules_in_order(tmp_path, monkeypatch):
@@ -738,9 +722,9 @@ def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch
            "verification": {"schema": 2, "method": "cec", "spec": "golden"}, "best": None}
     monkeypatch.setattr(slot_run, "_copy_reference_db", lambda root, key, ws: ref)
     monkeypatch.setattr(slot_run, "render_slot_agents_md", lambda *a, **k: "# AGENTS.md\n")    # contract slots only
-    monkeypatch.setattr(slot_run, "reference_check", lambda *a, minute=None, **k: (f"Reference check {minute}\n", "l"))
+    monkeypatch.setattr(slot_run, "reference_check", lambda *a, **k: "Your best admitted design against reference")
     slot_run.run_slot_agent(key, model="openrouter:fake/model", db=real.root, work_root=tmp_path / "run2",
                             wall_clock_min=1, reference_db=["/runs/sim_run/db"])
-    assert [c.split("\n\n")[-1] for c in calls[1:3]] == ["Reference check 0\n", "Reference check 0\n"]
+    assert [c.split("\n\n")[-1] for c in calls[1:3]] == ["Your best admitted design against reference"] * 2
     wrapper = (tmp_path / "run2" / "workspace" / "remaining_time").read_text()
     assert str(tmp_path / "run2" / "_reference_check.txt") in wrapper
