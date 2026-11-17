@@ -818,8 +818,8 @@ def _stage_candidate_source(entry: Path, tmp: Path) -> tuple:
     resolve as they did at submission). Returns ``(staged design.py, staged top-level names)``; the
     entry's own file and an empty set when there is no closure. Guards: closure paths must stay
     inside ``entry/source``, and no staged top-level module may shadow an installed or stdlib
-    module (a hostile helper could otherwise hijack the gate's own imports)."""
-    import importlib.util
+    module (`spire.design_db.insert.shadows_installed_module`, the check insert itself makes)."""
+    from spire.design_db.insert import shadows_installed_module
     design = entry / "design.py"
     src_root = (entry / "source").resolve()
     prov = json.loads((entry / "provenance.json").read_text()) if (entry / "provenance.json").is_file() else {}
@@ -836,15 +836,7 @@ def _stage_candidate_source(entry: Path, tmp: Path) -> tuple:
             raise DesignDBError(f"candidate helper module escapes its source store: {r!r}")
         top = rp.parts[0]
         name = top[:-3] if top.endswith(".py") else top
-        # Probe with the name popped from sys.modules: an earlier candidate's helper of the same
-        # name is cached there after its in-process gating and must not read as "installed".
-        saved = sys.modules.pop(name, None)
-        try:
-            shadows = name in sys.stdlib_module_names or importlib.util.find_spec(name) is not None
-        finally:
-            if saved is not None:
-                sys.modules[name] = saved
-        if shadows:
+        if shadows_installed_module(name):
             raise DesignDBError(f"candidate helper module {name!r} shadows an installed module")
         names.add(name)
         dest = staged / rp
