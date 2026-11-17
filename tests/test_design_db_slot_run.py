@@ -136,10 +136,17 @@ def test_contract_slot_agents_md(tmp_path):
             '`verification.json`: `"method": "sim"` there, `"method": "lean"` here. Its designs were admitted by the '
             "testbench, without proofs: their cycles were observed, not proved. Its best design is `agent:x:aaaa`, "
             "warp 3.2e+07.") in md
-    assert ("**The goal of this run is to bring the testbench-gated design `agent:x:aaaa`" in md
-            and "even if that means writing a proof from scratch" in md and "far lower improvements" in md
-            and "inspiration" not in md and "times better" not in md)            # the brief: Lean slots only
+    assert ("**The GOAL of this run is to reach or improve upon the warp of the testbench-gated design\n"
+            "`agent:x:aaaa` (in `reference/sim_run/db`) with a proved design.** Carry the testbench-gated designs "
+            "over\nand prove them, even if that means writing a proof from scratch: the reward towards the objective "
+            "is high. Staying close to the provided starting point yields far lower improvements.") in md
+    assert "bring it under proof" not in md and "inspiration" not in md and "times better" not in md   # Lean slots only
     assert "1. Now, before you write a design: load the skills `design-db-contract-proof`, `design-db-booth-heap`" in md
+    assert ("4. Try to port `agent:x:aaaa` and prove it.\n   Its cycles were only observed: your proof sets the bound. "
+            "A proved bound above its observed cycles is a gap to\n   close before you polish area or delay.\n"
+            "5. Turn to variants of your own only once a ported design is admitted, or after half of your time\n"
+            "   (`./remaining_time`).\n6. IMPORTANT: When it becomes clear that the gap to `agent:x:aaaa` cannot be "
+            "closed with your current\n   approach, change course.\n") in md and "closest variant" not in md
     assert "`spire db show accel --db reference/sim_run/db --objective warp --metric transistors`" in md
     assert md.index("## References") < md.index("## This slot is Lean-gated")
     lean_ref = {"run": "lean_run", "path": "reference/lean_run/db", "name": "accel", "source": "/runs/lean_run/db",
@@ -148,8 +155,12 @@ def test_contract_slot_agents_md(tmp_path):
                                  references=[ref, lean_ref])
     assert ("- `reference/lean_run/db`: a copy of the Design DB of the run `lean_run`. Its `verification.json` has "
             "this slot's method and ranking. Its designs are proved") in both
-    assert ("It scores 4.0 times better on `warp` than the best proved design (`agent:x:bbbb` in "
-            "`reference/lean_run/db`)") in both and "far lower improvements" not in both
+    assert ("with a proved design.** It scores 4.0 times better on `warp` than the best proved design "
+            "(`agent:x:bbbb` in `reference/lean_run/db`). Carry the testbench-gated designs over\nand prove them, "
+            "even if that means writing a proof from scratch: the reward towards the objective is high. Staying "
+            "close to the provided starting point gives results in the range of that proved design: not "
+            "competitive with the testbench-gated run, however much you polish them.\n") in both
+    assert "far lower improvements" not in both
     assert "The proofs in `reference/lean_run/db` show how this slot's contract has been proved" in both
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
     assert "worst_area_runtime_product = area × worst-case cycles" in md
@@ -327,22 +338,22 @@ def test_sim_reference_brief():
     ref_lean = {"run": "lean_run", "path": "reference/lean_run/db", "name": "accel", "source": "/runs/lean_run/db",
                 "verification": {**sim, "method": "lean"}, "best": {"design_id": "agent:x:bbbb", "value": 125946121.1}}
     assert _sim_reference_brief([ref_lean, ref_sim]) == (
-        "\n**The goal of this run is to improve upon the warp of `agent:x:aaaa` (in `reference/sim_run/db`), the best "
+        "\n**The GOAL of this run is to improve upon the warp of `agent:x:aaaa` (in `reference/sim_run/db`), the best "
         "design of this\nDB: warp 3.219e+07.** Carry over their ideas. As a secondary reference there are proved "
         "designs: the best is `agent:x:bbbb` (in `reference/lean_run/db`), but with a 3.9 times worse warp of "
         "1.259e+08.\n\nWork in this order:\n\n"
         "1. Read the `design.py` of `agent:x:aaaa` and of the next few designs of `reference/sim_run/db`, and of "
         "`agent:x:bbbb`. Write down ideas that make\n   them cheaper: the schedule, how many requests are outstanding, "
         "the buffers, the arithmetic.\n"
-        "2. Insert `agent:x:aaaa`, or the closest variant that passes this slot's testbench, so that your best admitted "
-        "design\n   starts at its score.\n"
+        "2. Insert `agent:x:aaaa`, or the closest variant that passes this slot's testbench, so that your best "
+        "admitted design\n   starts at its score.\n"
         "3. Then improve upon it with variants of your own.\n")
     proved_best = _sim_reference_brief([{**ref_lean, "best": {"design_id": "agent:x:bbbb", "value": 1.0e7}}, ref_sim])
     assert ("improve upon the warp of `agent:x:bbbb` (in `reference/lean_run/db`)" in proved_best
             and "secondary" not in proved_best and ", and of" not in proved_best)
     assert _sim_reference_brief([{**ref_sim, "best": None}]) == "\nYou may use their designs as inspiration.\n"
     md = _reference_block([ref_sim, ref_lean], sim, "k" * 64)
-    assert "**The goal of this run is to improve upon the warp" in md and "inspiration" not in md
+    assert "**The GOAL of this run is to improve upon the warp" in md and "inspiration" not in md
 
 
 def test_reference_check(monkeypatch):

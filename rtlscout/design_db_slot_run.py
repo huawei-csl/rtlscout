@@ -449,17 +449,17 @@ def _reference_brief(references: Sequence[Dict[str, Any]]) -> str:
         return ("\nThe proved designs show how this slot's contract has been proved; import or adapt their proofs, and "
                 "carry their ideas over.\n")
     sim, objective = sims[0], sims[0]["verification"].get("objective")
-    gap = (f" It scores {score(leans[0]) / score(sim):.1f} times better on `{objective}` than the best proved design "
-           f"(`{leans[0]['best']['design_id']}` in `{leans[0]['path']}`). Staying close to the starting point and "
-           "reusing its proof gives results in the range of that proved design: not competitive with the testbench-"
-           "gated run, however much you polish them." if leans else
-           " Staying close to the starting point and reusing its proof yields far lower improvements.")
+    better = (f" It scores {score(leans[0]) / score(sim):.1f} times better on `{objective}` than the best proved "
+              f"design (`{leans[0]['best']['design_id']}` in `{leans[0]['path']}`)." if leans else "")
+    stay = ("Staying close to the provided starting point gives results in the range of that proved design: not "
+            "competitive with the testbench-gated run, however much you polish them." if leans else
+            "Staying close to the provided starting point yields far lower improvements.")
     proofs = (f" The proofs in `{leans[0]['path']}` show how this slot's contract has been proved; take from them what "
               "fits." if leans else "")
     return f"""
-**The goal of this run is to bring the testbench-gated design `{sim['best']['design_id']}` (in `{sim['path']}`) under
-proof.**{gap} Carry its ideas over and prove them, even if that means writing a proof from scratch: the reward towards
-the objective is high.
+**The GOAL of this run is to reach or improve upon the {objective} of the testbench-gated design
+`{sim['best']['design_id']}` (in `{sim['path']}`) with a proved design.**{better} Carry the testbench-gated designs over
+and prove them, even if that means writing a proof from scratch: the reward towards the objective is high. {stay}
 
 Work in this order:
 
@@ -470,10 +470,13 @@ Work in this order:
    the ideas that make them cheaper: the schedule, how many requests are outstanding, the buffers, the arithmetic.
 3. You may bank one quick design of your own first (see "Explore by cost, then prove"); spend at most a fifth of your
    time on it.
-4. Port `{sim['best']['design_id']}`, or the closest variant whose invariant you can state, and prove it.{proofs}
-   Its cycles were only observed: your proof sets the bound, and it may come out higher.
+4. Try to port `{sim['best']['design_id']}` and prove it.{proofs}
+   Its cycles were only observed: your proof sets the bound. A proved bound above its observed cycles is a gap to
+   close before you polish area or delay.
 5. Turn to variants of your own only once a ported design is admitted, or after half of your time
    (`./remaining_time`).
+6. IMPORTANT: When it becomes clear that the gap to `{sim['best']['design_id']}` cannot be closed with your current
+   approach, change course.
 """
 
 
@@ -494,7 +497,7 @@ def _sim_reference_brief(references: Sequence[Dict[str, Any]]) -> str:
               f"{score(proved[0]):.4g}." if proved else "")
     also = f", and of `{proved[0]['best']['design_id']}`" if proved else ""
     return f"""
-**The goal of this run is to improve upon the {objective} of `{design}` (in `{top['path']}`), the best design of this
+**The GOAL of this run is to improve upon the {objective} of `{design}` (in `{top['path']}`), the best design of this
 DB: {objective} {score(top):.4g}.** Carry over their ideas.{second}
 
 Work in this order:
