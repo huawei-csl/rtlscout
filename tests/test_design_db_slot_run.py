@@ -132,18 +132,22 @@ def test_contract_slot_agents_md(tmp_path):
            "verification": {**contract, "method": "sim", "objective": "warp", "testbench_checks": [adversary]},
            "best": {"design_id": "agent:x:aaaa", "value": 32.0e6}}
     md = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), references=[ref])
-    assert ("- `reference/sim_run/db`: a copy of the Design DB of the run `sim_run`. It differs from this slot only in "
+    assert ("- **A** `reference/sim_run/db`: a copy of the Design DB of the run `sim_run`. It differs from this slot "
+            "only in "
             '`verification.json`: `"method": "sim"` there, `"method": "lean"` here. Its designs were admitted by the '
             "testbench, without proofs: their cycles were observed, not proved. Its best design is `agent:x:aaaa`, "
             "warp 3.2e+07.") in md
     assert ("**The GOAL of this run is to reach or improve upon the warp of the testbench-gated design\n"
-            "`agent:x:aaaa` (in `reference/sim_run/db`) with a proved design.** It scores a warp of 3.2e+07 (that is "
+            "`agent:x:aaaa` (in `reference/sim_run/db`) with a proved design, or as a fallback at least get as close "
+            "to it as\npossible.** It scores a warp of 3.2e+07 (that is "
             "your target). Carry the testbench-gated designs over\nand prove them, even if that means writing a "
             "proof from scratch: the reward towards the objective "
             "is high. Staying close to the provided starting point yields far lower improvements.") in md
     assert "bring it under proof" not in md and "inspiration" not in md and "times better" not in md   # Lean slots only
     assert "1. Now, before you write a design: load the skills `design-db-contract-proof`, `design-db-booth-heap`" in md
-    assert ("4. Try to port `agent:x:aaaa` and prove it.\n   Its cycles were only observed: your proof sets the bound. "
+    assert "## Rules\n\n- Always be as persistent and autonomous as possible and complete tasks.\n" in md
+    assert ("4. Try to port `agent:x:aaaa` and prove it, even if it seems too hard.\n   Its cycles were only "
+            "observed: your proof sets the bound. "
             "A proved bound above its observed cycles is a gap to\n   close before you polish area or delay.\n"
             "5. Turn to variants of your own only once a ported design is admitted, or after half of your time\n"
             "   (`./remaining_time`).\n6. IMPORTANT: When it becomes clear that the gap to `agent:x:aaaa` cannot be "
@@ -154,14 +158,22 @@ def test_contract_slot_agents_md(tmp_path):
                 "verification": lean_c2, "best": {"design_id": "agent:x:bbbb", "value": 128.0e6}}
     both = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root),
                                  references=[ref, lean_ref])
-    assert ("- `reference/lean_run/db`: a copy of the Design DB of the run `lean_run`. Its `verification.json` has "
+    assert ("- **B** `reference/lean_run/db`: a copy of the Design DB of the run `lean_run`. Its `verification.json` "
+            "has "
             "this slot's method and ranking. Its designs are proved") in both
-    assert ("with a proved design.** It scores 4.0 times better on `warp` than the best proved design "
+    assert ("with a proved design, or as a fallback at least get as close to it as\npossible.** It scores 4.0 times "
+            "better on `warp` than the best proved design "
             "(`agent:x:bbbb` in `reference/lean_run/db`), at a warp of 3.2e+07 (that is your target). Carry the "
             "testbench-gated designs over\nand prove them, "
-            "even if that means writing a proof from scratch: the reward towards the objective is high. Staying "
-            "close to the provided starting point gives results in the range of that proved design: not "
-            "competitive with the testbench-gated run, however much you polish them.\n") in both
+            "even if that means writing a proof from scratch: the reward towards the objective is high. Polishing "
+            "the proved designs gives results in the range of the best of them: not competitive with the "
+            "testbench-gated run.\n") in both
+    lineage = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), references=[
+        ref, {**lean_ref, "had": ["sim_run", "other_run"]},
+        {**lean_ref, "run": "lean_r2", "had": ["lean_run", "sim_run"]}])                  # in letter order below
+    assert "the run `lean_run` (had A as reference). " in lineage
+    assert "the run `lean_r2` (had A and B as references). " in lineage
+    assert "the run `sim_run`. " in lineage                                       # no reference of its own
     assert "far lower improvements" not in both
     assert "The proofs in `reference/lean_run/db` show how this slot's contract has been proved" in both
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
@@ -312,9 +324,11 @@ def test_reference_db_copied_into_workspace(tmp_path):
     (d.slot_dir(key) / "lean" / "build").mkdir(parents=True)
     (d.slot_dir(key) / "lean" / "Spec.lean").write_text("-- spec\n")
     ws = tmp_path / "ws"
+    (tmp_path / "run_sim_run" / "workspace" / "reference" / "sim_n1").mkdir(parents=True)   # that run's references
     with pytest.warns(DeprecationWarning):
         ref = _copy_reference_db(d.root, key, ws)
     copy = ws / "reference" / "sim_run" / "db"
+    assert ref["had"] == ["sim_n1"]
     assert ref["run"] == "sim_run" and ref["path"] == "reference/sim_run/db" and ref["name"] == "accel"
     assert (ref["verification"]["method"], ref["verification"]["spec"]) == ("sim", "contract")   # the current form
     assert ref["source"] == str(Path(d.root).resolve()) and ref["best"] is None     # nothing measured in this DB

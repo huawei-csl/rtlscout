@@ -414,9 +414,11 @@ The cycles are {cycles}
 """
 
 
-def _reference_entry(reference: Dict[str, Any], ver: Dict[str, Any], spec_key: str) -> str:
-    """One reference DB: where it is, which settings of its slot differ from this one (the gate's method and what
-    ranks designs; the rest of verification.json follows from the method), its best design, and how to read it."""
+def _reference_entry(reference: Dict[str, Any], ver: Dict[str, Any], spec_key: str, letter: str = "",
+                     had: Sequence[str] = ()) -> str:
+    """One reference DB: its letter, where it is, which of the other references its run had, which settings of its
+    slot differ from this one (the gate's method and what ranks designs; the rest of verification.json follows from
+    the method), its best design, and how to read it."""
     from spire.design_db.annotate import rtlscout_system
     theirs, path = reference["verification"], reference["path"]
     diff = [k for k in REFERENCE_SETTINGS if theirs.get(k) != ver.get(k)]
@@ -431,8 +433,11 @@ def _reference_entry(reference: Dict[str, Any], ver: Dict[str, Any], spec_key: s
     setting = theirs.get("rtlscout_metric")
     show = (f"spire db show {reference['name'] or spec_key} --db {path} --objective {theirs.get('objective')} "
             f"--metric {rtlscout_system(setting) if setting else 'transistors'}")
-    return (f"- `{path}`: a copy of the Design DB of the run `{reference['run']}`. {differs} {gated}{best} Inspect it "
-            f"with `{show}`; each design's files are under `{path}/v1/{spec_key}/designs/<id>/`.\n")
+    lineage = (f" (had {' and '.join([', '.join(had[:-1]), had[-1]] if len(had) > 1 else had)} as "
+               f"reference{'s' if len(had) > 1 else ''})" if had else "")
+    return (f"- {f'**{letter}** ' if letter else ''}`{path}`: a copy of the Design DB of the run `{reference['run']}`"
+            f"{lineage}. {differs} {gated}{best} Inspect it with `{show}`; each design's files are under "
+            f"`{path}/v1/{spec_key}/designs/<id>/`.\n")
 
 
 def _reference_brief(references: Sequence[Dict[str, Any]]) -> str:
@@ -453,14 +458,15 @@ def _reference_brief(references: Sequence[Dict[str, Any]]) -> str:
     better = (f" It scores {score(leans[0]) / score(sim):.1f} times better on `{objective}` than the best proved "
               f"design (`{leans[0]['best']['design_id']}` in `{leans[0]['path']}`), at a {target}" if leans
               else f" It scores a {target}")
-    stay = ("Staying close to the provided starting point gives results in the range of that proved design: not "
-            "competitive with the testbench-gated run, however much you polish them." if leans else
+    stay = ("Polishing the proved designs gives results in the range of the best of them: not competitive with the "
+            "testbench-gated run." if leans else
             "Staying close to the provided starting point yields far lower improvements.")
     proofs = (f" The proofs in `{leans[0]['path']}` show how this slot's contract has been proved; take from them what "
               "fits." if leans else "")
     return f"""
 **The GOAL of this run is to reach or improve upon the {objective} of the testbench-gated design
-`{sim['best']['design_id']}` (in `{sim['path']}`) with a proved design.**{better} Carry the testbench-gated designs over
+`{sim['best']['design_id']}` (in `{sim['path']}`) with a proved design, or as a fallback at least get as close to it as
+possible.**{better} Carry the testbench-gated designs over
 and prove them, even if that means writing a proof from scratch: the reward towards the objective is high. {stay}
 
 Work in this order:
@@ -472,7 +478,7 @@ Work in this order:
    the ideas that make them cheaper: the schedule, how many requests are outstanding, the buffers, the arithmetic.
 3. You may bank one quick design of your own first (see "Explore by cost, then prove"); spend at most a fifth of your
    time on it.
-4. Try to port `{sim['best']['design_id']}` and prove it.{proofs}
+4. Try to port `{sim['best']['design_id']}` and prove it, even if it seems too hard.{proofs}
    Its cycles were only observed: your proof sets the bound. A proved bound above its observed cycles is a gap to
    close before you polish area or delay.
 5. Turn to variants of your own only once a ported design is admitted, or after half of your time
@@ -517,7 +523,10 @@ def _reference_block(references: Sequence[Dict[str, Any]], ver: Dict[str, Any], 
     slot: `_reference_brief`; a testbench slot: `_sim_reference_brief`)."""
     if not references:
         return ""
-    entries = "".join(_reference_entry(r, ver, spec_key) for r in references)
+    letters = {r["run"]: chr(ord("A") + i) for i, r in enumerate(references)}
+    entries = "".join(_reference_entry(r, ver, spec_key, letters[r["run"]],
+                                       sorted(letters[h] for h in r.get("had", ()) if h in letters))
+                      for r in references)
     use = _reference_brief(references) if contract_arm(ver) == "lean" else _sim_reference_brief(references)
     objective = ver.get("objective")
     from spire.design_db.annotate import rtlscout_system
@@ -651,6 +660,7 @@ in `work/`, any name: every command takes its path (shown as `work/<your_design>
 {_reference_block(references, ver, spec_key)}{gate_block}{_compute_block(resources)}
 ## Rules
 
+- Always be as persistent and autonomous as possible and complete tasks.
 - Work only under `work/` (create it). **Never write into the candidate DB by hand** — use
   `spire db insert`; the trusted host regenerates and verifies every submitted design afterward.
 - Do not fabricate metrics; the gate stamps them.
@@ -686,7 +696,8 @@ REFERENCE_SETTINGS = ("method", "spec", "objective", "objective_constants", "del
 def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, Any]:
     """Copy another run's Design DB that has this slot into `workspace/reference/<run>/db`, for the agent to read
     (a slot's compiled Lean files, `lean/build/`, are left out). Returns what the prompt says about it, with its best
-    admitted design under its own objective (`best`: design_id and value; None when nothing is measurable)."""
+    admitted design under its own objective (`best`: design_id and value; None when nothing is measurable) and the
+    references of that run (`had`: their run names, from `run_<run>/workspace/reference/` beside its DB folder)."""
     from spire.design_db.select import rank_designs
     src = Path(root).resolve()
     ref = DesignDB(src)
@@ -708,8 +719,10 @@ def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, A
         ranking = []
     rows = [r for r in ranking if (index.get(r["design_id"]) or {}).get("source") != "original"]
     best = {"design_id": rows[0]["design_id"], "value": rows[0][ver["objective"]]} if rows else None
+    theirs = src.parent.parent / f"run_{run}" / "workspace" / "reference"    # the references of that run, if any
+    had = sorted(p.name for p in theirs.iterdir() if p.is_dir()) if src.name == "db" and theirs.is_dir() else []
     return {"run": run, "path": str(rel), "verification": ver, "name": names[0] if names else None, "source": str(src),
-            "best": best}
+            "best": best, "had": had}
 
 
 def reference_check_command(spec_key: str, candidate_root: Path, workspace: Path,
