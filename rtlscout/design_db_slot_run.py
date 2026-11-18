@@ -416,9 +416,9 @@ The cycles are {cycles}
 
 def _reference_entry(reference: Dict[str, Any], ver: Dict[str, Any], spec_key: str, letter: str = "",
                      had: Sequence[str] = ()) -> str:
-    """One reference DB: its letter, where it is, which of the other references its run had, which settings of its
-    slot differ from this one (the gate's method and what ranks designs; the rest of verification.json follows from
-    the method), its best design, and how to read it."""
+    """One reference DB: its letter and generation, where it is, which of the other references its run had, which
+    settings of its slot differ from this one (the gate's method and what ranks designs; the rest of verification.json
+    follows from the method), its best design, and how to read it."""
     from spire.design_db.annotate import rtlscout_system
     theirs, path = reference["verification"], reference["path"]
     diff = [k for k in REFERENCE_SETTINGS if theirs.get(k) != ver.get(k)]
@@ -435,7 +435,10 @@ def _reference_entry(reference: Dict[str, Any], ver: Dict[str, Any], spec_key: s
             f"--metric {rtlscout_system(setting) if setting else 'transistors'}")
     lineage = (f" (had {' and '.join([', '.join(had[:-1]), had[-1]] if len(had) > 1 else had)} as "
                f"reference{'s' if len(had) > 1 else ''})" if had else "")
-    return (f"- {f'**{letter}** ' if letter else ''}`{path}`: a copy of the Design DB of the run `{reference['run']}`"
+    gen = reference.get("generation")
+    head = "".join(f"{x} " for x in (f"**{letter}**" if letter else "",
+                                     f"(generation {gen})" if gen is not None else "") if x)
+    return (f"- {head}`{path}`: a copy of the Design DB of the run `{reference['run']}`"
             f"{lineage}. {differs} {gated}{best} Inspect it with `{show}`; each design's files are under "
             f"`{path}/v1/{spec_key}/designs/<id>/`.\n")
 
@@ -535,10 +538,12 @@ def _reference_block(references: Sequence[Dict[str, Any]], ver: Dict[str, Any], 
                                                    r["source"], original=False) for r in references)
     checks = (f"\n`./remaining_time` prints one more line: the current factor on `{objective}` between your best "
               f"admitted design and the best design of these DBs.\n" if checked else "")
+    generations = ("; a run's generation is 0 without references, else one more than the highest generation among its "
+                   "references" if any(r.get("generation") is not None for r in references) else "")
     return f"""
 ## References: Design DBs of other runs on this slot
 
-Copies of other runs' Design DBs on this slot, for you to read:
+Copies of other runs' Design DBs on this slot, for you to read{generations}:
 
 {entries}{checks}{use}"""
 
@@ -696,8 +701,9 @@ REFERENCE_SETTINGS = ("method", "spec", "objective", "objective_constants", "del
 def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, Any]:
     """Copy another run's Design DB that has this slot into `workspace/reference/<run>/db`, for the agent to read
     (a slot's compiled Lean files, `lean/build/`, are left out). Returns what the prompt says about it, with its best
-    admitted design under its own objective (`best`: design_id and value; None when nothing is measurable) and the
-    references of that run (`had`: their run names, from `run_<run>/workspace/reference/` beside its DB folder)."""
+    admitted design under its own objective (`best`: design_id and value; None when nothing is measurable), the
+    references of that run (`had`: their run names, from `run_<run>/workspace/reference/` beside its DB folder) and
+    its generation (`_run_generation`; None when unknown)."""
     from spire.design_db.select import rank_designs
     src = Path(root).resolve()
     ref = DesignDB(src)
@@ -722,7 +728,21 @@ def _copy_reference_db(root: Any, spec_key: str, workspace: Path) -> Dict[str, A
     theirs = src.parent.parent / f"run_{run}" / "workspace" / "reference"    # the references of that run, if any
     had = sorted(p.name for p in theirs.iterdir() if p.is_dir()) if src.name == "db" and theirs.is_dir() else []
     return {"run": run, "path": str(rel), "verification": ver, "name": names[0] if names else None, "source": str(src),
-            "best": best, "had": had}
+            "best": best, "had": had,
+            "generation": _run_generation(src.parent.parent, run) if src.name == "db" else None}
+
+
+def _run_generation(runs: Path, run: str, seen: Sequence[str] = ()) -> Optional[int]:
+    """The generation of the run `run` in the runs folder `runs`: 0 when it had no reference DBs, else one more than the
+    highest generation among them (each reference's own run folder, `run_<name>/workspace/reference/`, beside it).
+    None when a run folder of the chain is missing or the chain has a cycle."""
+    workspace = runs / f"run_{run}" / "workspace"
+    if run in seen or not workspace.is_dir():
+        return None
+    refs = workspace / "reference"
+    had = [p.name for p in refs.iterdir() if p.is_dir()] if refs.is_dir() else []
+    gens = [_run_generation(runs, h, (*seen, run)) for h in had]
+    return None if None in gens else 1 + max(gens, default=-1)
 
 
 def reference_check_command(spec_key: str, candidate_root: Path, workspace: Path,

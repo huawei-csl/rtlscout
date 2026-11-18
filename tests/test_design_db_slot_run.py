@@ -174,6 +174,13 @@ def test_contract_slot_agents_md(tmp_path):
     assert "the run `lean_run` (had A as reference). " in lineage
     assert "the run `lean_r2` (had A and B as references). " in lineage
     assert "the run `sim_run`. " in lineage                                       # no reference of its own
+    assert "(generation" not in lineage and "a run's generation" not in lineage   # generations unknown: not named
+    gens = render_slot_agents_md(info, key, source="agent:rtl-slot", db_root=Path(d.root), references=[
+        {**ref, "generation": 0}, {**lean_ref, "had": ["sim_run"], "generation": 1}])
+    assert ("for you to read; a run's generation is 0 without references, else one more than the highest generation "
+            "among its references:\n\n- **A** (generation 0) `reference/sim_run/db`: a copy") in gens
+    assert "- **B** (generation 1) `reference/lean_run/db`: a copy of the Design DB of the run `lean_run` (had A " in (
+        gens)
     assert "far lower improvements" not in both
     assert "The proofs in `reference/lean_run/db` show how this slot's contract has been proved" in both
     assert "the check `adversary` (`-GENV=2`, at most `WORST_CYCLES` cycles)" in md
@@ -325,10 +332,11 @@ def test_reference_db_copied_into_workspace(tmp_path):
     (d.slot_dir(key) / "lean" / "Spec.lean").write_text("-- spec\n")
     ws = tmp_path / "ws"
     (tmp_path / "run_sim_run" / "workspace" / "reference" / "sim_n1").mkdir(parents=True)   # that run's references
+    (tmp_path / "run_sim_n1" / "workspace").mkdir(parents=True)                         # ... which had none
     with pytest.warns(DeprecationWarning):
         ref = _copy_reference_db(d.root, key, ws)
     copy = ws / "reference" / "sim_run" / "db"
-    assert ref["had"] == ["sim_n1"]
+    assert ref["had"] == ["sim_n1"] and ref["generation"] == 1
     assert ref["run"] == "sim_run" and ref["path"] == "reference/sim_run/db" and ref["name"] == "accel"
     assert (ref["verification"]["method"], ref["verification"]["spec"]) == ("sim", "contract")   # the current form
     assert ref["source"] == str(Path(d.root).resolve()) and ref["best"] is None     # nothing measured in this DB
@@ -342,6 +350,21 @@ def test_reference_db_copied_into_workspace(tmp_path):
     with pytest.raises(DesignDBError, match="has no frozen slot"):
         _copy_reference_db(tmp_path / "nothing" / "db", key, tmp_path / "ws3")
     assert not (tmp_path / "nothing").exists()
+
+
+def test_run_generation(tmp_path):
+    """0 without references, else one more than the highest among them; None for a missing run folder or a cycle."""
+    from rtlscout.design_db_slot_run import _run_generation
+    def run(name, *refs):
+        (tmp_path / f"run_{name}" / "workspace").mkdir(parents=True)
+        for r in refs:
+            (tmp_path / f"run_{name}" / "workspace" / "reference" / r).mkdir(parents=True)
+    run("sim0"); run("lean0"); run("sim1", "sim0", "lean0"); run("lean1", "sim0", "lean0")
+    run("x2", "sim0", "lean0", "sim1", "lean1"); run("x3", "sim0", "lean0", "sim1", "lean1", "x2")
+    run("lost", "sim0", "gone"); run("e", "f"); run("f", "e")
+    assert [_run_generation(tmp_path, r) for r in ("sim0", "lean0", "sim1", "lean1", "x2", "x3")] == [0, 0, 1, 1, 2, 3]
+    assert _run_generation(tmp_path, "gone") is None and _run_generation(tmp_path, "lost") is None
+    assert _run_generation(tmp_path, "e") is None
 
 
 def test_sim_reference_brief():
