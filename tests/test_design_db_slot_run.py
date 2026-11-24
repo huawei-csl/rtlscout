@@ -245,6 +245,41 @@ def test_contract_slot_agents_md(tmp_path):
 
 
 @requires_lean
+def test_contract_slot_agents_md_for_a_starting_point_that_is_not_admitted(tmp_path):
+    """A slot frozen with Spire's `starting_point_admitted: false`: AGENTS.md says that the slot holds no design yet,
+    why the starting point is not one (from the freeze record) and what the commands do. The text of every other
+    slot is unchanged."""
+    from rtlscout.design_db_slot_run import _slot_info, render_slot_agents_md
+    check = {"name": "traffic", "args": ["-GNSEEDS=64"], "max_cycles": "<WORST_CYCLES>"}
+    lean = {"schema": 2, "spec": "contract", "method": "lean", "objective": "warp", "delay_limit": 209,
+            "statement": "Spec.Correct <WORST_CYCLES> <Circuit>.machine", "testbench_checks": [check]}
+    start = {"admitted": False, "delay": 307.3, "testbench": {
+        "pass": False, "cycles_max": 14, "checks": {"traffic": {"args": ["-GNSEEDS=64"], "pass": False,
+                                                                "cycles_max": 14}}}}
+
+    def render(name, verification):
+        d, key = _contract_slot(tmp_path / name, verification)
+        return render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
+
+    plain = render("a", lean)
+    assert "admitted as the slot's first design" in plain and "the\n   starting point's proof, importable" in plain
+    assert "not an admitted design" not in plain and "once a design is admitted" not in plain
+    md = render("b", {**lean, "starting_point": start})
+    assert md.index("## The starting point is not an admitted design") < md.index("## Task")
+    assert ("`starting_point.py` does not meet this slot's contract: its delay is 307.3, above the slot's delay limit "
+            "of 209; it fails the slot's testbench in its default run; it fails the check `traffic`; it has no proof "
+            "of the slot's statement. The longest runs the testbench saw with it: default run 14, `traffic` 14.") in md
+    assert "`designs/` is empty" in md and "`spire db seed` refuses it" in md
+    assert "The file has no theorem `implements`" in md and "needs its own proof of the statement" in md
+    assert "not an admitted design of this slot, see below" in md and "the slot's first design" not in md
+    assert "the\n   starting point's lemmas (no `implements`, see above), importable" in md
+    assert "better than everything admitted; both only once a design is admitted)" in md
+    sim = render("c", {"schema": 2, "spec": "contract", "method": "sim", "objective": "warp", "starting_point": {
+        "admitted": False, "delay": None, "testbench": {"pass": True, "cycles_max": 9, "checks": {}}}})
+    assert "## The starting point is not an admitted design" in sim and "GoldenCircuitProof" not in sim
+    assert "does not meet this slot's contract: the slot was frozen that way. The longest runs" in sim
+
+
 def test_golden_slot_agents_md_states_the_slots_cost(tmp_path):
     """A slot judged against its golden gets the Cost section of the contract slots when its record has cost settings
     (`spire db set-verification --settings`): the objective, the delay limit, the measurement, `spire db cost`.

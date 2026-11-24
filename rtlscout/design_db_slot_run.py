@@ -325,6 +325,56 @@ than everything admitted). It only measures: whether the design is correct is th
 """
 
 
+def _start_admitted(ver: Dict[str, Any]) -> bool:
+    """False for a contract slot frozen with a starting point that does not meet its contract (Spire's
+    `starting_point_admitted: false`; the record's `starting_point.admitted`): the slot starts without a design."""
+    return (ver.get("starting_point") or {}).get("admitted", True) is not False
+
+
+def _unadmitted_start_section(ver: Dict[str, Any], arm: str, slot_ref: str) -> str:
+    """The section of a contract slot's AGENTS.md for a starting point that is not an admitted design: that it is
+    so, why (from what the freeze measured and recorded), and what follows for the commands. "" for every other
+    slot."""
+    if _start_admitted(ver):
+        return ""
+    sp = ver["starting_point"]
+    reasons = []
+    limit, delay = ver.get("delay_limit"), sp.get("delay")
+    if limit is not None and delay is not None and delay > limit:
+        reasons.append(f"its delay is {delay:g}, above the slot's delay limit of {limit:g}")
+    tb = sp.get("testbench") or {}
+    if tb.get("pass") is False:
+        reasons.append("it fails the slot's testbench in its default run")
+    failed = [n for n, c in (tb.get("checks") or {}).items() if c.get("pass") is False]
+    if failed:
+        reasons.append("it fails the check" + ("s " if len(failed) > 1 else " ") + ", ".join(f"`{n}`" for n in failed))
+    if arm == "lean":
+        reasons.append("it has no proof of the slot's statement")
+    runs = [f"`{n}` {c['cycles_max']}" for n, c in (tb.get("checks") or {}).items() if c.get("cycles_max") is not None]
+    observed = (f" The longest runs the testbench saw with it: default run {tb.get('cycles_max')}"
+                + "".join(f", {r}" for r in runs) + "." if tb.get("cycles_max") is not None else "")
+    lean = (f"""
+- `GoldenCircuitProof.lean` in the workspace holds lemmas about the starting point. They compile against this slot's
+  `Spec.lean` and you can import them. The file has no theorem `implements`: no design of this slot is proved yet,
+  so there is nothing to transfer the contract from (Route 1 of `design-db-contract-proof`) until a design of yours
+  is admitted, and your first design needs its own proof of the statement."""
+            if arm == "lean" else "")
+    why = "; ".join(reasons) or "the slot was frozen that way"
+    return f"""
+## The starting point is not an admitted design
+
+`starting_point.py` does not meet this slot's contract: {why}.{observed}
+The slot was set up with it all the same, on purpose: it gives the module name, the ports and a design to start
+from. So the slot holds no design yet, `designs/` is empty, and this run has no result until a design of yours is
+admitted. Getting a first design admitted is your first goal.
+
+- `spire db cost` and `spire db verify` judge the starting point like any design and reject it as it stands;
+  `spire db seed` refuses it.
+- Until your first design is admitted, `spire db show {slot_ref}` ranks nothing and `spire db cost` prints no
+  `best_admitted` and no `ratio_to_best`.{lean}
+"""
+
+
 def _cost_section(ver: Dict[str, Any], arm: str, slot_ref: str, description: str) -> str:
     """How the slot ranks designs: its objective (in RTLScout's cost wording where it has one), the cycles per arm, the
     slot's delay limit, and area and delay from the gate's built-in `transistors` system, or from the slot's
@@ -362,7 +412,8 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
                  f"two factors as `system_cycles` and `system_area`.\n\n"
                  f"So a cycle is worth area. A design with one cycle less costs less even when it is larger, by up "
                  f"to `{k['slope']} × system_area / system_cycles` units of area (the two factors of the design you "
-                 f"start from). For every design with at most {k['cap']} cycles that is more than "
+                 f"{'start from' if _start_admitted(ver) else 'compare it with'}). For every design with at most "
+                 f"{k['cap']} cycles that is more than "
                  f"{int(k['slope'] * rest // k['bound'])}.")
     else:
         ranks = (f"The DB ranks designs by `{objective}` =\narea × cycles{'' if no_delay else ' × delay'}, lowest "
@@ -394,10 +445,12 @@ The slot names no cost; designs are compared by area and delay (`spire db show {
     claim = (" Its cycles are the `WORST_CYCLES` your design file declares, a claim until you prove it: a cost from a "
              "bound you cannot prove is worth nothing."
              if arm == "lean" and objective not in MEAN_CYCLE_OBJECTIVES else "")
+    once = "; both only once a design is admitted"
     preview = (f"**The cost of a design before you submit it:** "
                f"`spire db cost work/<your_design>.py --slot {slot_ref}` prints, in seconds and without admitting anything, the design's area, delay and cycles, its "
                f"`{objective}` as the DB would compute it, and the best admitted design with `ratio_to_best` (below 1: "
-               f"better than everything admitted). It runs the slot's testbench, since a design that fails it has no "
+               f"better than everything admitted{'' if _start_admitted(ver) else once}). It runs the slot's testbench, "
+               f"since a design that fails it has no "
                f"cost, and {unchecked}.{claim}")
     replaces = ("This section replaces the description's Cost section for this slot. "
                 if re.search(r"^#+ *Cost *$", description, re.M) else "")
@@ -561,6 +614,9 @@ def render_contract_agents_md(info: Dict[str, Any], spec_key: str, *, source: st
     checks = _tb_checks(ver)
     tb_runs = "its default run" + (f" and {checks}" if checks else "")
     py_checks = ver.get("python_checks") or []
+    sp_file = "proof" if _start_admitted(ver) else "lemmas (no `implements`, see above)"
+    start_role = ("admitted as the slot's first design" if _start_admitted(ver) else
+                  "not an admitted design of this slot, see below")
     if arm == "lean":
         statement = ver["statement"]
         constants = re.findall(r"<([A-Z][A-Z0-9_]*)>", statement)
@@ -579,7 +635,7 @@ workflow). In short:
 
 1. {declare}`spire db verify work/<your_design>.py --slot {slot_ref} --workspace work/ws`: with no proof yet this
    exits 2 on purpose. It writes the Lean workspace (`Spec.lean`: the contract; `GoldenCircuitProof.lean`: the
-   starting point's proof, importable; your `D<hash>_Circuit.lean`) and prints the statement to prove. It also runs
+   starting point's {sp_file}, importable; your `D<hash>_Circuit.lean`) and prints the statement to prove. It also runs
    the slot's testbench on your design, in seconds: prove only a design that passes it, and rerun this step after
    every design change.
 2. Write `work/ws/D<hash>_Proof.lean` ending in `theorem implements : <statement>` exactly as printed.
@@ -637,12 +693,12 @@ your submissions into the real library.
 
 - spec_key: `{spec_key}`
 - slot directory: `{db_root}/v1/{spec_key}/` — `description.md` (the task, below), `tb.sv` + `vectors.dat` (the
-  testbench), `starting_point.py` (the starting point as spire source, admitted as the slot's first design),
+  testbench), `starting_point.py` (the starting point as spire source, {start_role}),
   `golden.v` (the same as Verilog), `spec.json` (port contract), `designs/` (admitted implementations with
   `metrics.json`)
 - circuit class: {spec.get('class')} · oracle: {oracle}
 - `$SPIREHDL_DB_PATH` is set to the disposable candidate DB.
-
+{_unadmitted_start_section(ver, arm, slot_ref)}
 ## Task (the slot's `description.md`, word for word)
 
 {task}

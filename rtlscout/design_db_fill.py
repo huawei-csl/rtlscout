@@ -194,8 +194,8 @@ def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: s
             "spire db set-verification --slot <key> [--cec | --auto | --stimulus <file>]")
 
     report = FillReport(spec_key=spec_key)
-    if seed_baseline:
-        report.seeded = seed_original(spec_key, db=db).design_id
+    if seed_baseline and (verification.get("starting_point") or {}).get("admitted", True) is not False:
+        report.seeded = seed_original(spec_key, db=db).design_id     # not a starting point frozen as not admitted
 
     module = module_name or _sanitize(spec.get("name", "design"))
     from rtlscout.cost import COST_METRICS  # rtlscout-side import, deliberately local
