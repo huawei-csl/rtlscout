@@ -49,7 +49,8 @@ class _Server(BaseHTTPRequestHandler):
                               "message": {"role": "assistant", "content": None,
                                           "tool_calls": [{"id": "call_1", "type": "function",
                                                           "function": {"name": "ls", "arguments": "{}"}}]}}],
-                 "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}}
+                 "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15,
+                           "prompt_tokens_details": {"cached_tokens": 4}}}
         data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -76,4 +77,5 @@ def test_round_trip_through_a_local_server(monkeypatch):
     assert path == "/v1/chat/completions" and body["model"] == "qwen3" and body["tools"] == tools
     assert out.content is None and out.finish_reason == "tool_calls" and out.provider is None
     assert [(c.id, c.name, c.arguments) for c in out.tool_calls] == [("call_1", "ls", "{}")]
-    assert out.usage.input_tokens == 12 and out.usage.output_tokens == 3
+    assert out.usage.input_tokens == 12 and out.usage.cached_prompt_tokens == 4 and out.usage.output_tokens == 3
+    assert out.usage.total_input == 12 and out.usage.cost_usd is None       # a local server reports no charge
