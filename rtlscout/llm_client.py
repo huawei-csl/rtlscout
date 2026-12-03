@@ -33,27 +33,40 @@ class TokenUsage:
     output_tokens: int = 0
     cache_creation_input_tokens: int = 0
     cache_read_input_tokens: int = 0
+    # Information only, outside the totals above: how many of ``input_tokens`` the provider served from its prompt
+    # cache (OpenAI-style ``prompt_tokens_details.cached_tokens``), and what it says it charged for the call in USD
+    # (OpenRouter, with usage accounting on; None where no price came back). Both sum over calls.
+    cached_prompt_tokens: int = 0
+    cost_usd: Optional[float] = None
 
     @property
     def total_input(self) -> int:
         return self.input_tokens + self.cache_creation_input_tokens + self.cache_read_input_tokens
 
     def __add__(self, other: "TokenUsage") -> "TokenUsage":
+        cost = None if self.cost_usd is None and other.cost_usd is None else (self.cost_usd or 0.0) + (other.cost_usd or 0.0)
         return TokenUsage(
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
             cache_creation_input_tokens=self.cache_creation_input_tokens + other.cache_creation_input_tokens,
             cache_read_input_tokens=self.cache_read_input_tokens + other.cache_read_input_tokens,
+            cached_prompt_tokens=self.cached_prompt_tokens + other.cached_prompt_tokens,
+            cost_usd=cost,
         )
 
-    def to_dict(self) -> Dict[str, int]:
-        return {
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
             "cache_creation_input_tokens": self.cache_creation_input_tokens,
             "cache_read_input_tokens": self.cache_read_input_tokens,
             "total_input_tokens": self.total_input,
         }
+        if self.cached_prompt_tokens:
+            d["cached_prompt_tokens"] = self.cached_prompt_tokens
+        if self.cost_usd is not None:
+            d["cost_usd"] = round(self.cost_usd, 6)
+        return d
 
     def summary(self) -> str:
         parts = [f"input={self.input_tokens}"]
@@ -63,7 +76,30 @@ class TokenUsage:
             parts.append(f"cache_read={self.cache_read_input_tokens}")
         parts.append(f"output={self.output_tokens}")
         parts.append(f"total_in={self.total_input}")
+        if self.cached_prompt_tokens:
+            parts.append(f"cached={self.cached_prompt_tokens}")
+        if self.cost_usd is not None:
+            parts.append(f"cost=${self.cost_usd:.4f}")
         return " | ".join(parts)
+
+
+def usage_from_openai(usage: Any) -> TokenUsage:
+    """The ``usage`` block of an OpenAI-style response as :class:`TokenUsage`.
+
+    ``input_tokens`` stays ``prompt_tokens``, every input token, as before, so token counts and list-price costs
+    downstream do not change. Two figures are added for information: ``cached_prompt_tokens``, how many of those the
+    provider served from its prompt cache (``prompt_tokens_details.cached_tokens``: OpenAI, Google, DeepSeek, Z.ai and
+    others, directly or through OpenRouter), and ``cost_usd``, OpenRouter's charge for the request when usage
+    accounting is requested.
+    """
+    if not usage:
+        return TokenUsage()
+    details = getattr(usage, "prompt_tokens_details", None)
+    cached = (getattr(details, "cached_tokens", None) or 0) if details else 0
+    cost = getattr(usage, "cost", None)
+    return TokenUsage(input_tokens=usage.prompt_tokens or 0, output_tokens=usage.completion_tokens or 0,
+                      cached_prompt_tokens=cached,
+                      cost_usd=float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None)
 
 
 @dataclass
@@ -136,12 +172,7 @@ class OpenAICompatibleClient(LLMClient):
                     arguments=tc.function.arguments,
                 ))
 
-        usage = TokenUsage()
-        if response.usage:
-            usage.input_tokens = response.usage.prompt_tokens or 0
-            usage.output_tokens = response.usage.completion_tokens or 0
-
-        return ChatResponse(content=msg.content, tool_calls=tool_calls, usage=usage,
+        return ChatResponse(content=msg.content, tool_calls=tool_calls, usage=usage_from_openai(response.usage),
                             provider=getattr(response, "provider", None),
                             finish_reason=response.choices[0].finish_reason)
 
@@ -190,7 +221,9 @@ class OpenRouterClient(LLMClient):
             kwargs["tool_choice"] = tool_choice
         # RTLSCOUT_REASONING_EFFORT=low|medium|high|off overrides the model's default
         # reasoning effort (hybrid-reasoning models, e.g. kimi-k3). Unset = provider default.
-        extra_body: Dict[str, Any] = {}
+        # Usage accounting: the response's usage block then carries how many prompt tokens the provider served from
+        # its cache and OpenRouter's charge for the request (see usage_from_openai).
+        extra_body: Dict[str, Any] = {"usage": {"include": True}}
         effort = os.environ.get("RTLSCOUT_REASONING_EFFORT")
         if effort:
             extra_body["reasoning"] = {"enabled": False} if effort == "off" else {"effort": effort}
@@ -200,8 +233,7 @@ class OpenRouterClient(LLMClient):
         providers = [p.strip() for p in os.environ.get("RTLSCOUT_OPENROUTER_PROVIDERS", "").split(",") if p.strip()]
         if providers:
             extra_body["provider"] = {"order": providers, "allow_fallbacks": False}
-        if extra_body:
-            kwargs["extra_body"] = extra_body
+        kwargs["extra_body"] = extra_body
         # RTLSCOUT_OPENROUTER_MAX_TOKENS caps one completion, reasoning included; a step that reasons past it comes
         # back with finish_reason "length" and no tool call. Unset = the provider's own cap (131k-943k tokens).
         max_tokens = os.environ.get("RTLSCOUT_OPENROUTER_MAX_TOKENS")
@@ -245,12 +277,7 @@ class OpenRouterClient(LLMClient):
                     arguments=tc.function.arguments,
                 ))
 
-        usage = TokenUsage()
-        if response.usage:
-            usage.input_tokens = response.usage.prompt_tokens or 0
-            usage.output_tokens = response.usage.completion_tokens or 0
-
-        return ChatResponse(content=msg.content, tool_calls=tool_calls, usage=usage,
+        return ChatResponse(content=msg.content, tool_calls=tool_calls, usage=usage_from_openai(response.usage),
                             provider=getattr(response, "provider", None),
                             finish_reason=response.choices[0].finish_reason)
 

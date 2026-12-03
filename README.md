@@ -158,7 +158,7 @@ Requests to OpenRouter models (`openrouter:<vendor>/<model>`) take three more, a
 | `RTLSCOUT_OPENROUTER_PROVIDERS` | upstream providers to use, e.g. `z-ai`, comma-separated in order of preference, no fallback to others | OpenRouter's routing |
 | `RTLSCOUT_OPENROUTER_MAX_TOKENS` | cap on one completion, reasoning included | the provider's cap |
 
-Each run's `result.json` tallies the providers that served it and the finish reasons (`llm_providers`, `finish_reasons`).
+Each run's `result.json` tallies the providers that served it and the finish reasons (`llm_providers`, `finish_reasons`). Its `token_usage` (and the `cumulative_token_usage` of every evaluation) also carries, for information, `cached_prompt_tokens` (how many of the `input_tokens` the provider served from its prompt cache, for OpenRouter and any OpenAI-compatible server that reports them) and `cost_usd` (OpenRouter's charge, summed over the requests); `input_tokens` itself still counts every prompt token.
 
 A self-hosted model (`local:<model name as the server knows it>`) is reached through two more: `LOCAL_BASE_URL`, the server's `/v1` endpoint (required, e.g. `http://localhost:8000/v1` for vLLM or `http://localhost:11434/v1` for Ollama), and `LOCAL_API_KEY` (optional; most local servers accept any value). The server must implement the OpenAI chat-completions API with tool calls.
 
