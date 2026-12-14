@@ -548,7 +548,8 @@ def test_promotion_admits_lean_modules_in_order(tmp_path, monkeypatch):
         db.write_json(mods / f"{name}.json", {"name": name, "admitted": ts})
     calls = []
 
-    def fake_add(spec_key, module, *, author, db):
+    def fake_add(spec_key, module, *, author, db, sandbox):
+        assert not sandbox
         calls.append((Path(module).stem, author, Path(db)))
         if Path(module).stem == "Broken":
             raise slot_run.VerificationError("module Broken: does not build")
@@ -843,3 +844,68 @@ def test_slot_run_nudges_early_handback_and_writes_summary(tmp_path, monkeypatch
     assert [c.split("\n\n")[-1] for c in calls[1:3]] == ["Your best admitted design against reference"] * 2
     wrapper = (tmp_path / "run2" / "workspace" / "remaining_time").read_text()
     assert "python3 -m rtlscout.reference_check" in wrapper and "reference/sim_run/db 2>/dev/null || true" in wrapper
+
+
+@pytest.mark.parametrize("policy", ["basic", "strict"])
+def test_agent_policy_only_changes_the_copy(tmp_path, policy):
+    from spire.design_db import DesignDB
+    from spire.design_db.verify import read_verification
+    from rtlscout.design_db_slot_run import _copy_slot_db
+    db, key = DesignDB(tmp_path / "db"), "a" * 64
+    original = {"method": "lean", "spec": "golden", "judge": "export+kernel", "toolchain": "leanprover/lean4:v4.36.0"}
+    db.write_json(db.slot_dir(key) / "verification.json", original)
+    shadow = _copy_slot_db(db, key, tmp_path / "run", agent_proof_check=policy)
+    assert read_verification(db, key) == original
+    copied = read_verification(shadow, key)
+    assert copied["proof_check"] == policy and "judge" not in copied
+    assert copied["toolchain"] == original["toolchain"]
+
+
+@pytest.mark.skipif(os.environ.get("RTLSCOUT_TEST_DOCKER") != "1", reason="requires local agent image and bwrap")
+@pytest.mark.parametrize("policy", ["basic", "strict"])
+def test_isolated_lean_promotion(lean_slot, tmp_path, monkeypatch, policy):
+    """No provider access. Run the stand-in agent and elaborator in separate offline containers."""
+    import rtlscout.sandbox as sandbox
+    from rtlscout.design_db_slot_run import run_slot_agent
+    from spire.design_db import DesignDB
+
+    root = tmp_path / "run"
+    root.mkdir()
+    agent = _fake_opencode(root)
+    agent.write_text(agent.read_text().replace(f"#!{sys.executable}", "#!/usr/bin/env python3"))
+    monkeypatch.setattr(sandbox, "make_agent_sandbox", sandbox.make_judge_sandbox)
+    report = run_slot_agent(lean_slot["key"], model="test:offline", db=lean_slot["db"], wall_clock_min=5,
+                            work_root=root, mode="orchestrated", opencode_bin=str(agent), agent_proof_check=policy)
+    assert report.admitted, (report.audit, (root / "opencode_stderr.txt").read_text())
+
+    def evidence(db):
+        entry = DesignDB.open(db).slot_dir(lean_slot["key"]) / "designs" / report.admitted[0]
+        return json.loads((entry / "provenance.json").read_text())["verification"]
+
+    local, real = evidence(root / "candidate_db"), evidence(lean_slot["db"])
+    assert local["proof_check"] == policy and local["proof_sandbox"] is False
+    assert real["proof_check"] == "strict" and real["proof_sandbox"] is True
+    assert real["elaboration_sandbox"] == "docker"
+
+
+def test_elaborator_cannot_supply_a_verdict(tmp_path, monkeypatch):
+    from rtlscout import design_db_slot_run as slots
+    from rtlscout.sandbox import CommandResult
+
+    key, shadow, real, entry = _shadow_entry_with_helper(tmp_path, "csa.py")
+    real.write_json(real.slot_dir(key) / "verification.json",
+                    {"method": "lean", "spec": "golden", "proof_check": "strict"})
+    (entry / "lean").mkdir()
+    (entry / "lean/D0011223344_Proof.lean").write_text("-- provisional")
+
+    class Worker:
+        def run_command(self, argv, spec):
+            assert spec.network == "none" and spec.read_only_work_root and not spec.mounts_rw
+            assert (spec.workdir / "csa.py").is_file()
+            assert str(real.root) not in argv
+            return CommandResult(0, '{"design_id":"fake","verdict":"PASS"}')
+
+    monkeypatch.setattr(slots, "insert_design", lambda *a, **kw: pytest.fail("invalid graph reached the gate"))
+    judge = slots.JudgeContext(Worker(), env={"RTLSCOUT_REPO": str(SPIRE.parents[1])}, stage_root=tmp_path)
+    with pytest.raises(slots.DesignDBError, match="invalid elaborated netlist"):
+        slots.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent", judge=judge)

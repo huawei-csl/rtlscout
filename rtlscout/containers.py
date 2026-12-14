@@ -142,6 +142,9 @@ def main(argv=None) -> int:
     f.add_argument("--opencode", default="opencode", help="[direct] opencode executable")
     f.add_argument("--mode", choices=("single-container", "orchestrated"), default="single-container",
                    help="[direct] run locally or in a fresh Docker container")
+    f.add_argument("--agent-proof-check", choices=("basic", "strict"), default="basic",
+                   help="[direct] Lean verification in the disposable DB only (default basic). "
+                        "Promotion always uses the target slot's policy.")
     f.add_argument("--agent-cpus", type=float, default=None,
                    help="[direct, orchestrated] Docker CPU quota of the agent and judge containers (default 4); "
                         "told to the agent")
@@ -191,7 +194,7 @@ def main(argv=None) -> int:
                                keep_runs=args.keep_runs, wall_clock_min=args.wall_clock_min, source=args.source,
                                work_root=Path(args.work_root) if args.work_root else None, opencode_bin=args.opencode,
                                mode=args.mode, agent_cpus=args.agent_cpus, agent_memory=args.agent_memory,
-                               reference_db=args.reference_db)
+                               reference_db=args.reference_db, agent_proof_check=args.agent_proof_check)
         except DesignDBError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1

@@ -169,7 +169,8 @@ def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: s
               max_concurrent: int = 1, language: str = "spirehdl",
               n_advisory_vectors: int = 64, sim_budget_s: float = 300.0,
               keep_runs: bool = False, seed_baseline: bool = True, agent_cpus: Optional[float] = None,
-              agent_memory: Optional[str] = None, reference_db: Optional[Any] = None) -> FillReport:
+              agent_memory: Optional[str] = None, reference_db: Optional[Any] = None,
+              agent_proof_check: str = "basic") -> FillReport:
     """Run an RTLScout campaign against one slot and admit every passing candidate.
 
     Raises ``DesignDBError`` for unusable slots (unknown / unverified — freeze a verification
@@ -180,7 +181,10 @@ def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: s
             raise DesignDBError("flow 'direct' needs backend 'opencode' (the react agent has no shell for spire db)")
         return _fill_slot_direct(spec_key, model=model, db=db, wall_clock_min=wall_clock_min, source=source,
                                  work_root=work_root, opencode_bin=opencode_bin, mode=mode, agent_cpus=agent_cpus,
-                                 agent_memory=agent_memory, reference_db=reference_db)
+                                 agent_memory=agent_memory, reference_db=reference_db,
+                                 agent_proof_check=agent_proof_check)
+    if agent_proof_check != "basic":
+        raise DesignDBError("--agent-proof-check requires flow 'direct'")
     if reference_db is not None:
         raise DesignDBError("a reference DB needs flow 'direct'")
     if backend != "react":
@@ -269,13 +273,15 @@ def rtlscout_fill(spec_key: str, db_root: Optional[Any] = None, objective: str =
 
 def _fill_slot_direct(spec_key: str, *, model: str, db: Optional[Any], wall_clock_min: float, source: str,
                       work_root: Optional[Path], opencode_bin: str, mode: str, agent_cpus: Optional[float] = None,
-                      agent_memory: Optional[str] = None, reference_db: Optional[Any] = None) -> FillReport:
+                      agent_memory: Optional[str] = None, reference_db: Optional[Any] = None,
+                      agent_proof_check: str = "basic") -> FillReport:
     """`--flow direct`: one OpenCode agent works on the slot itself (no benchmark, no ./evaluate_design);
     it proposes in a disposable DB, then the trusted host promotes through Spire's gate."""
     from rtlscout.design_db_slot_run import run_slot_agent
     r = run_slot_agent(spec_key, model=model, db=db, wall_clock_min=wall_clock_min, source=source,
                        work_root=work_root, opencode_bin=opencode_bin, mode=mode, agent_cpus=agent_cpus,
-                       agent_memory=agent_memory, reference_db=reference_db)
+                       agent_memory=agent_memory, reference_db=reference_db,
+                       agent_proof_check=agent_proof_check)
     errors = [] if r.returncode in (0, 124) else [f"opencode exited {r.returncode}"]
     if r.timed_out:
         errors.append("wall clock reached (agent terminated; submitted candidates still gated)")

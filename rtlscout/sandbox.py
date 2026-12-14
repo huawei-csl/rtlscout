@@ -44,6 +44,7 @@ class SandboxSpec:
     env: Optional[dict] = None                       # extra env (e.g. provider key) for command runs
     mounts_rw: Sequence[Path] = field(default_factory=tuple)  # extra writable identity mounts
     #   (container mode only; e.g. a shared $SPIREHDL_DB_PATH design DB — LocalSandbox ignores)
+    read_only_work_root: bool = False                # elaboration returns data on stdout
 
 
 @dataclass
@@ -224,7 +225,7 @@ class ContainerSandbox:
             "--network", self.network,
             "--stop-timeout", str(self.stop_timeout),
             # identity mounts: host path == container path (no translation needed)
-            "-v", f"{self.work_root}:{self.work_root}",
+            "-v", f"{self.work_root}:{self.work_root}" + (":ro" if spec.read_only_work_root else ""),
             "-v", f"{self.host_repo}:{self.host_repo}:ro",
             "-w", str(Path(spec.workdir).resolve()),
         ]

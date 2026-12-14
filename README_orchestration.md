@@ -107,11 +107,13 @@ flowchart LR
 
 ## Orchestrated direct slot flow (`fill-slot --mode orchestrated`)
 
-The proof-gated slot flow runs fully containerized: the agent in an agent container (bridge network,
-sees only its disposable candidate DB under the run's work root), and promotion as **one judge
-container per candidate** (`network=none`, real DB as the only writable extra mount) running spire's
-own `spire db insert` on the staged source — so agent-authored `design.py` never executes on the
-host, and one hostile candidate cannot contaminate the process judging the next.
+The agent container sees a disposable slot DB. For Lean slots, `--agent-proof-check basic`
+(default) or `strict` selects its provisional check. The offline judge container elaborates
+each candidate from read-only source. The host generates both circuit representations,
+runs the target slot's check with Bubblewrap and publishes accepted designs. This requires
+working `bwrap` and the slot's Lean toolchain on the host. See the
+[direct flow](README_fill_slot_direct.md#lean-promotion-in-orchestrated-mode).
+Other oracles run `spire db insert` in the judge container with the real DB mounted writable.
 
 Containers self-provision from the mounts via `.devcontainer/entrypoint_agent.sh` (passed as the
 sandbox `bootstrap`): the repo-pinned spire (`deps/spire-hdl`, src layout) comes in over `PYTHONPATH`

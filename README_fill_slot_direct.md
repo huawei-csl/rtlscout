@@ -66,6 +66,11 @@ then creates:
 configuration, admitted designs, Lean spec layers, circuits, and proofs. Its manifest is filtered to
 the selected slot.
 
+For submitted Lean proofs, `--agent-proof-check basic` (default) gives quick feedback.
+Use `--agent-proof-check strict` to catch statement and certificate problems during the run.
+Only the disposable copy uses this option. A provisional success can still fail promotion.
+The judge always reads the real slot's policy. New Lean slots default to strict verification.
+
 `$SPIREHDL_DB_PATH` points to this candidate DB inside the agent process. The real DB path is not put
 in the prompt, environment, or writable sandbox mounts.
 
@@ -102,7 +107,7 @@ trusted for promotion.
 
 Before the designs, Lean library modules the agent admitted with `spire db add-lean-module` (a skill's lemma
 file such as `BitHeap.lean`) are admitted into the real DB in their admission order, each built again by Spire's
-`add_lean_module` (in a judge container in orchestrated mode); names the real DB already has are skipped. Their
+`add_lean_module` (using Bubblewrap on the host in orchestrated mode); names the real DB already has are skipped. Their
 verdicts are in the run report's `modules`.
 
 Candidates are submitted in creation order. If admitting one candidate makes its circuit or proof
@@ -114,7 +119,7 @@ nothing new. This supports chained delta proofs even when timestamps tie.
 RTLScout calls Spire's `insert_design(...)` with the harvested source and proof, explicitly targeting
 the real DB. Spire then performs the actual gate:
 
-1. Execute/elaborate `design.py` and regenerate Verilog.
+1. Regenerate Verilog from the elaborated netlist.
 2. Generate the AIG representation and check the port contract.
 3. Compute the structural hash and check for duplicates.
 4. Run the slot's frozen verification:
@@ -183,8 +188,10 @@ python rtlscout_cli.py fill-slot \
     --work-root runs/mmac_direct
 ```
 
-The Docker image must contain the matching Spire version and, for Lean slots, the configured Lean
-toolchain.
+For Lean slots install the recorded toolchain on the host, put `lake` on PATH and ensure
+`bwrap` can create user namespaces. The agent gets the repository and toolchain mounted
+read-only. Its Spire CLI uses `SPIRE_PROOF_SANDBOX=0` to avoid nesting Bubblewrap in Docker.
+The host checks Bubblewrap before starting the run.
 
 ## Current skill alignment
 
@@ -207,48 +214,24 @@ Some broader skills do not currently produce promotable state in this flow:
 Consequently, a direct-run proof should depend only on spec layers already present in the real DB at the start
 of promotion, on Lean library modules (promoted first, see step 4) and on prior designs.
 
-## Known assurance gap: executing `design.py`
+## Lean promotion in orchestrated mode
 
-This gap is **not yet fixed**. The orchestrated mode contains the agent shell and keeps the real DB
-out of that container, but trusted submission subsequently calls Spire in the host process.
-`insert_design()` imports and executes the candidate's `design.py` there to obtain its netlist. A
-malicious or broken source file can therefore hang, exhaust memory, call `os._exit()`, affect the
-host filesystem, or interfere with the in-process gate. The submission loop also has no
-per-candidate process boundary, so ordinary exception handling cannot contain all such failures.
+1. A fresh offline judge container runs the submitted Python with its staged helpers.
+   It gets read-only source, the repository and the agent's resource limits. It returns
+   a JSON graph on stdout. It receives no writable DB mount.
+2. Spire on the host reconstructs the graph from supported node types. It generates
+   Verilog and the Lean model from that single graph. Structured folds and slices
+   regenerate their hardware from their operations.
+3. The host runs the frozen check with Bubblewrap isolation for Lean builds and exports.
+   In strict mode the host checks the exported theorem against an independent reference,
+   rechecks SAT certificates and replays the kernel. Only the host writes the real DB.
 
-Running the whole gate in a container with the real DB mounted writable is not a sufficient fix:
-candidate Python could modify that DB directly or interfere with the gate running beside it.
-
-The intended solution is to split Python elaboration from trusted verification:
-
-```text
-candidate design.py + source closure
-              |
-              v
-isolated Spire elaborator
-  - no network
-  - no Design DB mount
-  - read-only source, bounded CPU/memory/time
-              |
-              v
-serialized Spire netlist IR
-              |
-              v
-trusted Spire gate
-  IR -> Circuit.lean -> check Proof.lean -> atomic DB admission
-```
-
-`design.py` remains the submitted, first-class design source: the isolated worker executes it and
-returns the resulting circuit IR. Trusted Spire code validates that representation, generates
-`Circuit.lean` itself, and checks `Proof.lean` against `Spec.lean`. The worker never supplies
-`Circuit.lean` and never sees a writable real DB.
-
-A clean implementation belongs in Spire and would split the current insertion path conceptually
-into `materialize_design(...)` and `insert_materialized_design(...)`. RTLScout should continue to
-submit `design.py`; it should not copy an agent-generated `Circuit.lean` or treat `design.py` merely
-as unrelated provenance. Until that boundary exists, `single-container` and `orchestrated` both
-require trusted candidate Python, although orchestrated mode still protects the real DB during the
-agent run itself.
+The admitted design records `verification.proof_check`, `verification.proof_sandbox`
+and `verification.elaboration_sandbox` in `provenance.json`. The graph determines
+the admitted hardware. The stored Python is source provenance, and rerunning arbitrary
+Python can produce different results. Host reconstruction and checking consume host
+resources outside the Docker quota. Single-container mode still runs Python locally.
+Simulation and CEC slots retain their existing containerized insertion path.
 
 ## Implementation map
 
