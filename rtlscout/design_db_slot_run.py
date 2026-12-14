@@ -1,11 +1,9 @@
-"""Slot-first OpenCode run: an agent proposes in a disposable DB; the trusted host promotes.
+"""Slot-first OpenCode run: an agent proposes in a disposable DB; Spire judges the proposal.
 
 The agent sees a slot-only copy of the design DB and may verify/insert candidates there. It never
 needs write access to the real DB. After the sandbox stops, the host sends each proposed
 ``design.py`` and ``Proof.lean`` through Spire's real insert gate. Failed candidates leave no state
 to repair, and the gate regenerates every derived artifact from the submitted source.
-
-Direction note: RTLScout imports Spire (`spire.design_db`); Spire never imports RTLScout back.
 """
 from __future__ import annotations
 
@@ -15,6 +13,7 @@ import re
 import shlex
 import shutil
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +26,7 @@ from spire.design_db.verify_sim import _top_module_name
 
 from rtlscout import paths
 from rtlscout.design_db_skills import provision_design_db_skills
+from rtlscout.lean_judge import run_judge
 from rtlscout.opencode_backend import (NUDGE_MIN_REMAINING_S, SUMMARY_TURN_TIMEOUT_S, _PROVIDER_ENV,
                                    _extract_session_id, _permissions, _preserve_session_store,
                                    write_remaining_time_wrapper)
@@ -879,9 +879,7 @@ class JudgeContext:
 
 def _judge_lean(judge: JudgeContext, spec_key: str, staged: Path, proof: Optional[Path], *,
                 target_db: DesignDB, provenance: str):
-    """The worker only elaborates Python. Both emitters and admission run on the host."""
-    from spire.design_db.insert import Elaboration
-    from spire.design_db.lean.ir_json import decode
+    """Elaboration sees only the staged Python. Its sole output is Spire IR."""
     from rtlscout.agent_backend import RunLimits
     from rtlscout.sandbox import SandboxSpec
 
@@ -891,11 +889,13 @@ def _judge_lean(judge: JudgeContext, spec_key: str, staged: Path, proof: Optiona
                     env={"RTLSCOUT_REPO": judge.env["RTLSCOUT_REPO"], "HOME": "/tmp/home"},
                     limits=RunLimits(wall_clock_s=1800)))
     if result.returncode:
-        raise DesignDBError(f"isolated elaboration failed: {result.stderr.strip()[-500:]}")
-    net, constants = decode(result.stdout)
-    helpers = {str(p.relative_to(staged.parent)): p for p in staged.parent.rglob("*.py") if p != staged}
-    design = Elaboration(net, constants, staged, helpers, sandbox="docker")
-    return insert_design(spec_key, design, source=provenance, db=target_db.root, proof=proof, sandbox=True)
+        reason = result.stderr.strip().splitlines() or [f"exit {result.returncode}"]
+        raise DesignDBError(f"isolated elaboration failed: {reason[-1]}")
+    stage = staged.parent.parent
+    (stage / "graph.json").write_text(result.stdout)
+    if proof is not None:
+        shutil.copyfile(proof, stage / "Proof.lean")
+    return run_judge(judge, stage, spec_key, target_db, provenance)
 
 
 def _judge_insert(judge: JudgeContext, spec_key: str, staged: Path, proof: Optional[Path], *,
@@ -931,7 +931,7 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
     """Submit one untrusted DB entry to the target DB's authoritative gate.
 
     In orchestrated mode a fresh judge container executes the Python. For Lean
-    slots the host rebuilds both outputs from its graph and verifies the proof.
+    slots a separate judge rebuilds both outputs from the graph and checks the proof.
     Single-container mode runs in process."""
     if Path(design_id).name != design_id:
         raise DesignDBError(f"invalid candidate design ID: {design_id!r}")
@@ -959,7 +959,6 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
                                  target_db=target_db, provenance=provenance)
         return insert_design(spec_key, design, source=provenance, db=target_db.root,
                              proof=proof)
-    import tempfile
     with tempfile.TemporaryDirectory(prefix="promote_",
                                      dir=str(judge.stage_root) if judge else None) as td:
         staged, names = _stage_candidate_source(entry, Path(td))
@@ -998,7 +997,12 @@ def submit_new_modules(spec_key: str, *, source_db: DesignDB, target_db: DesignD
         try:
             if not module.is_file() or module.is_symlink():
                 raise DesignDBError(f"module {record.stem} has no regular {module.name}")
-            add_lean_module(spec_key, module, author=provenance, db=target_db.root, sandbox=judge is not None)
+            if judge is None:
+                add_lean_module(spec_key, module, author=provenance, db=target_db.root, sandbox=False)
+            else:
+                with tempfile.TemporaryDirectory(dir=judge.stage_root) as td:
+                    shutil.copyfile(module, Path(td) / module.name)
+                    run_judge(judge, Path(td), spec_key, target_db, provenance, module.name)
         except (VerificationError, DesignDBError, OSError) as exc:
             audit[record.stem] = {"verdict": "FAIL", "reason": str(exc).splitlines()[0][:300]}
         else:
@@ -1050,7 +1054,7 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     """Run one agent against a disposable slot DB, then promote candidates through the real gate.
     `agent_proof_check` applies only to provisional Lean submissions. The target slot controls promotion.
     `agent_cpus` / `agent_memory` set Docker quotas for the agent and judge containers (defaults 4 / 8g).
-    Host-side Lean verification runs outside those quotas. The enforced envelope is written into the
+    Each Lean container has its own quota. The enforced envelope is written into the
     agent's AGENTS.md and the run report. `reference_db`: other runs' Design DBs with the same slot (one path or a
     list), each copied into the workspace as `reference/<run>/db` and named in AGENTS.md."""
     from rtlscout.agent_backend import RunLimits
@@ -1060,10 +1064,10 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     info = _slot_info(d, spec_key)
     verification = info["verification"]
     lean = verification.get("method") in ("lean", "lean-sat")
-    if lean:
+    if lean and mode != "orchestrated":
         from spire.design_db.verify_lean import proof_check
         from spire.design_db.lean.proof_check import require_sandbox
-        if proof_check(verification) == "strict" or mode == "orchestrated":
+        if proof_check(verification) == "strict":
             require_sandbox()
     db_root = Path(d.root).resolve()
     provider, _, model_name = model.partition(":")
@@ -1089,21 +1093,22 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
     references = [_copy_reference_db(r, spec_key, workspace) for r in reference_db or ()]
     (workspace / "AGENTS.md").write_text(render_slot_agents_md(
         info, spec_key, source=source, db_root=candidate_db.root, resources=resources, references=references))
-    # The agent uses Spire from the read-only repo and the host's mounted Lean toolchain.
+    # The package sources are read-only. Toolchain mounts are optional.
     repo_root = paths.workspace_root()
     bootstrap = repo_root / ".devcontainer" / "entrypoint_agent.sh" if mode == "orchestrated" else None
     orch_env: Dict[str, str] = {}
     orch_mounts_ro: tuple = ()
     if mode == "orchestrated":
         orch_env["RTLSCOUT_REPO"] = str(repo_root)
-        lake = shutil.which("lake")
-        if lake:
-            elan_root = Path(lake).resolve().parent.parent
+        elan = os.environ.get("ELAN_HOME")
+        if not elan and not os.environ.get("RTLSCOUT_AGENT_IMAGE") and (lake := shutil.which("lake")):
+            elan = Path(lake).resolve().parent.parent   # legacy image without Lean
+        if lean and elan:
+            elan_root = Path(elan).resolve()
             orch_env["ELAN_HOME"] = str(elan_root)
             orch_mounts_ro = (elan_root,)
-        elif lean:
-            raise DesignDBError("orchestrated Lean slot needs `lake` on the host PATH "
-                                "(its ELAN_HOME is mounted into the containers)")
+        judge_env = dict(orch_env)
+        judge_mounts = orch_mounts_ro
         oc_home = os.environ.get("RTLSCOUT_OPENCODE_HOME")   # a pinned opencode instead of the image's, no rebuild
         if oc_home:
             oc_root = Path(oc_home).resolve()
@@ -1191,7 +1196,7 @@ def run_slot_agent(spec_key: str, *, model: str, db: Optional[Any] = None, wall_
         judge = JudgeContext(
             sandbox=make_judge_sandbox(mode, session_id=session_id, run_index=0, bootstrap=bootstrap,
                                        work_root=stage_root if lean else workdir, **limits),
-            env={**orch_env, "HOME": env["HOME"]}, mounts_ro=orch_mounts_ro, stage_root=stage_root)
+            env={**judge_env, "HOME": "/tmp/home"}, mounts_ro=judge_mounts, stage_root=stage_root)
     modules = submit_new_modules(spec_key, source_db=candidate_db, target_db=d, provenance=source, judge=judge)
     admitted, audit = submit_new_candidates(spec_key, source_db=candidate_db, target_db=d,
                                             provenance=source, judge=judge)

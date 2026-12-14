@@ -33,7 +33,9 @@ def lean_slot(tmp_path):
     """A Lean-gated matmul slot with the Mmac layer, in a fresh DB."""
     from spire.design_db import add_spec, freeze_lean_verification, register_slot, seed_original
     from spire.design_db.lean.bridge import collect_signed_arith_shapes
-    cand, helper = _load("mmac_candidates"), _load("lean_matmul_helper")
+    from unittest.mock import patch
+    with patch.object(sys, "path", sys.path.copy()):
+        cand, helper = _load("mmac_candidates"), _load("lean_matmul_helper")
     db = tmp_path / "db"
     key = register_slot(cand.CANDIDATES["BalancedMmac"](), db=db, name="mmac")
     freeze_lean_verification(key, db=db); seed_original(key, db=db)
@@ -42,26 +44,32 @@ def lean_slot(tmp_path):
     return dict(db=db, key=key)
 
 
-def _fake_opencode(tmp_path) -> Path:
+def _fake_opencode(tmp_path, *, tamper=False) -> Path:
     """Stand-in agent: left-deep candidate, proof through the Mmac layer, insert."""
     bin_dir = tmp_path / "bin"; bin_dir.mkdir()
+    for name in ("mmac_candidates.py", "lean_matmul_helper.py"):
+        shutil.copyfile(HELPERS / name, bin_dir / name)
     script = bin_dir / "opencode"
     script.write_text(f'''#!{sys.executable}
-import json, re, subprocess, sys, os
+import json, re, shutil, subprocess, sys, os
 from pathlib import Path
-sys.path.insert(0, {str(HELPERS)!r})
 from lean_matmul_helper import candidate_proof_lean
 from spire.design_db.lean.bridge import collect_signed_arith_shapes, design_modules
 from mmac_candidates import CANDIDATES
 assert sys.argv[1] == "run" and "--agent" in sys.argv, sys.argv
 db = os.environ["SPIREHDL_DB_PATH"]; slot = re.search(r"spec_key: `([0-9a-f]+)`", Path("AGENTS.md").read_text()).group(1)
 Path("work").mkdir(exist_ok=True)
-Path("work/design.py").write_text("import sys; sys.path.insert(0, {str(HELPERS)!r})\\nfrom mmac_candidates import CANDIDATES\\ndef build():\\n    return CANDIDATES['LeftDeepMmac']()\\n")
+for name in ("mmac_candidates.py", "lean_matmul_helper.py"):
+    shutil.copyfile(Path(__file__).with_name(name), Path("work") / name)
+Path("work/design.py").write_text("from mmac_candidates import CANDIDATES\\ndef build():\\n    return CANDIDATES['LeftDeepMmac']()\\n")
 spire = [{sys.executable!r}, "-m", "spire.design_db.cli", "db"] if False else ["spire", "db"]
 out = subprocess.run(spire + ["verify", "work/design.py", "--slot", slot, "--workspace", "work/ws", "--db", db], capture_output=True, text=True)
 h = re.search(r"D([0-9a-f]{{10}})_Proof", out.stdout + out.stderr).group(1); circ, proof = design_modules(h)
 Path(f"work/ws/{{proof}}.lean").write_text(candidate_proof_lean(collect_signed_arith_shapes(CANDIDATES["LeftDeepMmac"]().to_netlist("l")), circuit_module=circ, proof_module=proof))
 ins = subprocess.run(spire + ["insert", "work/design.py", "--slot", slot, "--proof", f"work/ws/{{proof}}.lean", "--source", "agent:rtl-slot", "--db", db], capture_output=True, text=True)
+if {tamper!r} and ins.returncode == 0:
+    candidate = next(Path(db).glob(f"v1/*/designs/agent*/lean/{{proof}}.lean"))
+    candidate.write_text(f"import {{circ}}\\nimport Spec\\ntheorem {{proof}}.implements : Spec.Correct {{circ}}.eval := by sorry\\n")
 print(json.dumps({{"type": "text", "text": "fake agent: verify → proof → insert", "insert_rc": ins.returncode, "insert": ins.stdout[:400]}}))
 sys.exit(0)
 ''')
@@ -861,9 +869,9 @@ def test_agent_policy_only_changes_the_copy(tmp_path, policy):
     assert copied["toolchain"] == original["toolchain"]
 
 
-@pytest.mark.skipif(os.environ.get("RTLSCOUT_TEST_DOCKER") != "1", reason="requires local agent image and bwrap")
-@pytest.mark.parametrize("policy", ["basic", "strict"])
-def test_isolated_lean_promotion(lean_slot, tmp_path, monkeypatch, policy):
+@pytest.mark.skipif(os.environ.get("RTLSCOUT_TEST_DOCKER") != "1", reason="requires local agent image")
+@pytest.mark.parametrize("policy,tamper", [("basic", False), ("strict", False), ("basic", True)])
+def test_isolated_lean_promotion(lean_slot, tmp_path, monkeypatch, policy, tamper):
     """No provider access. Run the stand-in agent and elaborator in separate offline containers."""
     import rtlscout.sandbox as sandbox
     from rtlscout.design_db_slot_run import run_slot_agent
@@ -871,11 +879,19 @@ def test_isolated_lean_promotion(lean_slot, tmp_path, monkeypatch, policy):
 
     root = tmp_path / "run"
     root.mkdir()
-    agent = _fake_opencode(root)
+    if os.environ.get("RTLSCOUT_AGENT_IMAGE"):
+        monkeypatch.delenv("ELAN_HOME", raising=False)
+    agent = _fake_opencode(root, tamper=tamper)
     agent.write_text(agent.read_text().replace(f"#!{sys.executable}", "#!/usr/bin/env python3"))
     monkeypatch.setattr(sandbox, "make_agent_sandbox", sandbox.make_judge_sandbox)
     report = run_slot_agent(lean_slot["key"], model="test:offline", db=lean_slot["db"], wall_clock_min=5,
                             work_root=root, mode="orchestrated", opencode_bin=str(agent), agent_proof_check=policy)
+    if tamper:
+        assert not report.admitted and len(report.audit) == 1
+        failure = next(iter(report.audit.values()))
+        assert failure["verdict"] == "FAIL" and "checker refuses" in failure["reason"], failure
+        assert len(DesignDB.open(lean_slot["db"]).derive_index(lean_slot["key"])) == 1
+        return
     assert report.admitted, (report.audit, (root / "opencode_stderr.txt").read_text())
 
     def evidence(db):
@@ -888,7 +904,8 @@ def test_isolated_lean_promotion(lean_slot, tmp_path, monkeypatch, policy):
     assert real["elaboration_sandbox"] == "docker"
 
 
-def test_elaborator_cannot_supply_a_verdict(tmp_path, monkeypatch):
+def test_elaborator_cannot_supply_a_verdict(tmp_path):
+    import subprocess
     from rtlscout import design_db_slot_run as slots
     from rtlscout.sandbox import CommandResult
 
@@ -900,12 +917,16 @@ def test_elaborator_cannot_supply_a_verdict(tmp_path, monkeypatch):
 
     class Worker:
         def run_command(self, argv, spec):
+            if "admit" in argv:
+                # Exercise the actual receiving entry point, with no Docker dependency.
+                env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(SPIRE / "src"), str(SPIRE.parents[1])))}
+                return subprocess.run([sys.executable, *argv[1:]], cwd=spec.workdir, env=env,
+                                      capture_output=True, text=True)
             assert spec.network == "none" and spec.read_only_work_root and not spec.mounts_rw
             assert (spec.workdir / "csa.py").is_file()
             assert str(real.root) not in argv
             return CommandResult(0, '{"design_id":"fake","verdict":"PASS"}')
 
-    monkeypatch.setattr(slots, "insert_design", lambda *a, **kw: pytest.fail("invalid graph reached the gate"))
     judge = slots.JudgeContext(Worker(), env={"RTLSCOUT_REPO": str(SPIRE.parents[1])}, stage_root=tmp_path)
     with pytest.raises(slots.DesignDBError, match="invalid elaborated netlist"):
         slots.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent", judge=judge)

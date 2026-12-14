@@ -52,3 +52,29 @@ def test_interrupt_still_kills_process_group(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         LocalSandbox().run_command(["ignored"], SandboxSpec(workdir=tmp_path))
     assert killed and killed[-1][0] == 1234
+
+
+def test_isolated_worker_mounts_only_its_inputs(tmp_path, monkeypatch):
+    """The work root contains private judge state alongside the worker's input."""
+    import subprocess
+    from rtlscout.sandbox import ContainerSandbox
+
+    repo, stage = tmp_path / "repo", tmp_path / "promotion"
+    solution = stage / "solution"
+    launcher = repo / ".devcontainer/entrypoint_agent.sh"
+    sandbox = ContainerSandbox("judge", "unit", stage, repo, bootstrap=launcher)
+    calls = []
+
+    def capture(argv, **kwargs):
+        calls.append(argv)
+        kwargs["stdout"].write(b"export")
+        return subprocess.CompletedProcess(argv, 0, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", capture)
+    out = tmp_path / "export"
+    sandbox.run_command(["build"], SandboxSpec(workdir=solution, read_only_work_root=True, stdout_file=out))
+    cmd, = calls
+    mounts = [cmd[i + 1] for i, x in enumerate(cmd) if x == "-v"]
+    assert set(mounts) == {f"{p}:{p}:ro" for p in (solution, launcher, repo / "rtlscout", repo / "deps/spire-hdl/src")}
+    assert cmd[cmd.index("--network") + 1] == "none"
+    assert out.read_bytes() == b"export"

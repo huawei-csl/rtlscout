@@ -44,7 +44,8 @@ class SandboxSpec:
     env: Optional[dict] = None                       # extra env (e.g. provider key) for command runs
     mounts_rw: Sequence[Path] = field(default_factory=tuple)  # extra writable identity mounts
     #   (container mode only; e.g. a shared $SPIREHDL_DB_PATH design DB — LocalSandbox ignores)
-    read_only_work_root: bool = False                # elaboration returns data on stdout
+    read_only_work_root: bool = False                # expose only workdir, read-only
+    stdout_file: Optional[Path] = None                # stream large proof exports directly to disk
 
 
 @dataclass
@@ -225,10 +226,17 @@ class ContainerSandbox:
             "--network", self.network,
             "--stop-timeout", str(self.stop_timeout),
             # identity mounts: host path == container path (no translation needed)
-            "-v", f"{self.work_root}:{self.work_root}" + (":ro" if spec.read_only_work_root else ""),
-            "-v", f"{self.host_repo}:{self.host_repo}:ro",
+            "-v", (f"{spec.workdir}:{spec.workdir}:ro" if spec.read_only_work_root
+                   else f"{self.work_root}:{self.work_root}"),
             "-w", str(Path(spec.workdir).resolve()),
         ]
+        # Slot runs need the packages and launcher, never the checkout's .env,
+        # prior runs, private research files or real DB.
+        if self.bootstrap:
+            for path in (self.bootstrap, self.host_repo / "rtlscout", self.host_repo / "deps/spire-hdl/src"):
+                docker += ["-v", f"{path}:{path}:ro"]
+        else:
+            docker += ["-v", f"{self.host_repo}:{self.host_repo}:ro"]
         for extra in spec.mounts_rw:            # e.g. a shared design DB — writable identity mount
             p = Path(extra).resolve()
             docker += ["-v", f"{p}:{p}"]
@@ -252,8 +260,12 @@ class ContainerSandbox:
 
         _ACTIVE_CONTAINERS.add(name)
         try:
-            proc = subprocess.run(docker, capture_output=True, text=True, timeout=timeout)
-            return CommandResult(proc.returncode, proc.stdout, proc.stderr, timed_out=False)
+            if spec.stdout_file:
+                with spec.stdout_file.open("xb") as stream:
+                    proc = subprocess.run(docker, stdout=stream, stderr=subprocess.PIPE, text=True, timeout=timeout)
+            else:
+                proc = subprocess.run(docker, capture_output=True, text=True, timeout=timeout)
+            return CommandResult(proc.returncode, proc.stdout or "", proc.stderr, timed_out=False)
         except subprocess.TimeoutExpired as e:
             # graceful stop (SIGTERM + grace) so in-container state flushes, then force-remove
             subprocess.run(["docker", "stop", "-t", "10", name], capture_output=True, text=True)
@@ -271,7 +283,10 @@ class ContainerSandbox:
 # --- Deployment-mode factories: map --mode to the Sandbox impl for each role ----------------
 
 _REPO_ROOT = paths.workspace_root()
-_AGENT_IMAGE = "rtlscout-opencode:latest"
+
+
+def _agent_image() -> str:
+    return os.environ.get("RTLSCOUT_AGENT_IMAGE", "rtlscout-opencode:latest")
 
 
 def make_judge_sandbox(mode: str, *, session_id: str = "", work_root: Optional[Path] = None,
@@ -284,7 +299,7 @@ def make_judge_sandbox(mode: str, *, session_id: str = "", work_root: Optional[P
     if mode == "orchestrated":
         return ContainerSandbox(role="judge", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="none", cpus=cpus, memory=memory,
+                                image=_agent_image(), network="none", cpus=cpus, memory=memory,
                                 bootstrap=bootstrap)
     raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")
 
@@ -297,7 +312,7 @@ def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path, run_index
     if mode == "orchestrated":
         return ContainerSandbox(role="agent", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="bridge", cpus=cpus, memory=memory,
+                                image=_agent_image(), network="bridge", cpus=cpus, memory=memory,
                                 bootstrap=bootstrap)
     if mode == "single-container":
         return None
