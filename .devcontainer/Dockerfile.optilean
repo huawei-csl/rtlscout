@@ -1,0 +1,24 @@
+# Build from the RTLScout root with the pinned Spire submodule checked out.
+FROM ghcr.io/huawei-csl/rtlscout:slim-20261006@sha256:29f2b96ba214e0f3ad5b9e91840047b537f87e7630503bd3d245c3fc073b0759
+USER root
+ENV ELAN_HOME=/opt/elan PATH=/opt/elan/bin:${PATH}
+
+# Historical slots and new strict slots specify different lean-toolchain files.
+RUN curl -fsSL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz \
+ && tar -C /tmp -xzf /tmp/elan.tgz \
+ && /tmp/elan-init -y --no-modify-path --default-toolchain leanprover/lean4:v4.36.0 \
+ && elan toolchain install leanprover/lean4:v4.36.0 \
+ && elan toolchain install leanprover/lean4:v4.33.1 \
+ && chmod -R a+rX "$ELAN_HOME" \
+ && rm /tmp/elan.tgz /tmp/elan-init
+RUN curl -fsSL -o /tmp/oc.tgz https://github.com/anomalyco/opencode/releases/download/v1.19.5/opencode-linux-x64.tar.gz \
+ && echo '588310a336fa3b9df36b3f0225b26f679d453efaad0cf3d66c3651ef3ec1647a  /tmp/oc.tgz' | sha256sum -c - \
+ && tar -C /usr/local/bin -xzf /tmp/oc.tgz opencode \
+ && rm /tmp/oc.tgz
+
+# Install from a temporary build mount so the source checkout is not an image layer.
+RUN --mount=type=bind,target=/src,readwrite \
+    uv pip install --no-cache --python /home/vscode/pyenv_eda/bin/python /src/deps/spire-hdl /src \
+ && chmod -R a+rX /home/vscode
+USER vscode
+RUN lean --version && lake --version && opencode --version && spire db --help >/dev/null

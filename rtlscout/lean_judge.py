@@ -72,7 +72,7 @@ def build():
         work = shutil.copytree(".", Path(tmp) / "solution")
         export = Path(tmp) / "solution.ndjson"
         result = job.run(work, export)
-        if job.kind == "export":
+        if job.kind == "strict_proof":
             print(result["log"], file=sys.stderr)
             with export.open("rb") as stream:
                 shutil.copyfileobj(stream, sys.stdout.buffer)

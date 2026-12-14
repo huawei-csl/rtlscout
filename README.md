@@ -362,10 +362,11 @@ python rtlscout_cli.py fill-slot --slot mmac --model openrouter:z-ai/glm-5.2 \
     [--source agent:rtl-slot] [--work-root runs/x]                                               # opencode, direct
 ```
 
-The real DB is never mounted writable in the agent sandbox. `single-container` is the convenient
-default; `--mode orchestrated` runs the agent in a fresh Docker container. In either mode, candidate
-DB state is untrusted: the host reads only submitted source/proof files and calls `insert_design`
-against the real DB. Promotion verdicts are recorded in `<work-root>/slot_run_report.json`.
+For Lean slots, `--mode orchestrated` runs the agent, Python elaboration, proof build and
+trusted judge in separate containers. Only the judge can write the real DB. See
+[direct slot filling](README_fill_slot_direct.md#--mode-orchestrated) for the OptiLean image
+and an offline test. The default `single-container` mode shares the caller's filesystem.
+Promotion verdicts are recorded in `<work-root>/slot_run_report.json`.
 
 ### Non-agentic tools (scorer)
 

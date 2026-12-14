@@ -3,19 +3,15 @@
 This document describes:
 
 ```bash
-python rtlscout_cli.py fill-slot \
+python -m rtlscout.containers fill-slot \
     --slot <slot> \
     --model <provider:model> \
     --agent-backend opencode \
     --flow direct
 ```
 
-The short version is: **the agent proposes in a disposable Design DB; trusted host code promotes
-the proposal through the real Spire Design DB gate.** The agent never needs writable access to the
-real library.
-
-The high-level proof mechanism is also illustrated in
-[the trusted-contracts diagram](metadocuments/trusted_contracts.svg).
+The agent proposes designs in a disposable DB. Spire decides which proposals enter the real DB.
+In orchestrated mode the host launches the containers and collects their reports.
 
 ## Flow at a glance
 
@@ -34,7 +30,7 @@ sequenceDiagram
     S->>C: verify / provisional insert
     H-->>S: Stop and clean up sandbox
     H->>C: Read new design.py + Proof.lean
-    H->>G: insert_design(..., db=real DB)
+    H->>G: Request admission to the real DB
     G->>R: Read trusted spec and earlier proofs
     G->>G: Regenerate circuit and verify proof
     alt verification passes
@@ -95,19 +91,17 @@ container has stopped. Promotion starts only afterward.
 
 ### 4. Trusted host: select what may cross
 
-RTLScout compares the candidate DB with the current real DB and considers only new candidate IDs. For
-each candidate it accepts only:
+RTLScout considers only new candidate IDs. For Python designs it stages `design.py` and
+the local Python helpers listed in the submission. Lean slots also require one
+`D*_Proof.lean` file. Lean-SAT generates its own proof. Pure Verilog submissions
+are supported only for non-Lean slots.
 
-- `design.py`;
-- one generated-name `D*_Proof.lean` file when the slot uses Lean.
-
-Missing source/proof files and entries containing symbolic links are rejected. Agent-produced
-`design.v`, `Circuit.lean`, metrics, provenance, axiom reports, build logs, and index files are not
-trusted for promotion.
+Missing required files and entries containing symbolic links are rejected. The gate
+regenerates derived artifacts and computes its own verdict and metrics.
 
 Before the designs, Lean library modules the agent admitted with `spire db add-lean-module` (a skill's lemma
 file such as `BitHeap.lean`) are admitted into the real DB in their admission order, each built again by Spire's
-`add_lean_module` (using Bubblewrap on the host in orchestrated mode); names the real DB already has are skipped. Their
+`add_lean_module` (using a separate build container in orchestrated mode); names the real DB already has are skipped. Their
 verdicts are in the run report's `modules`.
 
 Candidates are submitted in creation order. If admitting one candidate makes its circuit or proof
@@ -166,7 +160,7 @@ security boundary against a deliberately hostile agent.
 OpenCode runs in a fresh Docker container:
 
 - `<work-root>` is writable and contains the candidate DB;
-- the RTLScout repository is mounted read-only;
+- the RTLScout and Spire sources and the launcher are mounted read-only;
 - an external real DB is not mounted into the container;
 - provider network access is enabled for the agent container;
 - CPU, memory, timeout, and cleanup policies come from `ContainerSandbox`.
@@ -174,10 +168,16 @@ OpenCode runs in a fresh Docker container:
 The work root and real DB are forbidden from containing one another, preventing a writable work-root
 mount from accidentally exposing the real DB.
 
-Example:
+For Lean slots build the image from a checkout with the Spire submodule initialized.
+The host needs Docker and the Python packages for RTLScout and Spire. The image
+provides the EDA tools, OpenCode 1.19.5, Lean 4.36.0 and the older 4.33.1 toolchain.
 
 ```bash
-python rtlscout_cli.py fill-slot \
+docker build -f .devcontainer/Dockerfile.optilean -t rtlscout:optilean .
+export RTLSCOUT_AGENT_IMAGE=rtlscout:optilean
+unset ELAN_HOME RTLSCOUT_OPENCODE_HOME
+
+python -m rtlscout.containers fill-slot \
     --slot mmac \
     --db /data/design_db \
     --model openrouter:z-ai/glm-5.2 \
@@ -188,10 +188,10 @@ python rtlscout_cli.py fill-slot \
     --work-root runs/mmac_direct
 ```
 
-For Lean slots install the recorded toolchain on the host, put `lake` on PATH and ensure
-`bwrap` can create user namespaces. The agent gets the repository and toolchain mounted
-read-only. Its Spire CLI uses `SPIRE_PROOF_SANDBOX=0` to avoid nesting Bubblewrap in Docker.
-The host checks Bubblewrap before starting the run.
+For development, set `ELAN_HOME` to mount an existing Lean installation or
+`RTLSCOUT_OPENCODE_HOME` to supply a different `bin/opencode` to the agent.
+These read-only mounts override the image tools. Without `RTLSCOUT_AGENT_IMAGE`
+the runner uses `rtlscout-opencode:latest`. That older image needs the Lean mount.
 
 ## Current skill alignment
 
@@ -216,22 +216,38 @@ of promotion, on Lean library modules (promoted first, see step 4) and on prior 
 
 ## Lean promotion in orchestrated mode
 
-1. A fresh offline judge container runs the submitted Python with its staged helpers.
-   It gets read-only source, the repository and the agent's resource limits. It returns
-   a JSON graph on stdout. It receives no writable DB mount.
-2. Spire on the host reconstructs the graph from supported node types. It generates
-   Verilog and the Lean model from that single graph. Structured folds and slices
-   regenerate their hardware from their operations.
-3. The host runs the frozen check with Bubblewrap isolation for Lean builds and exports.
-   In strict mode the host checks the exported theorem against an independent reference,
-   rechecks SAT certificates and replays the kernel. Only the host writes the real DB.
+The host launches three offline sibling containers. Each gets its own CPU and
+memory limits. No container needs a Docker socket or nested Bubblewrap.
 
-The admitted design records `verification.proof_check`, `verification.proof_sandbox`
-and `verification.elaboration_sandbox` in `provenance.json`. The graph determines
-the admitted hardware. The stored Python is source provenance, and rerunning arbitrary
-Python can produce different results. Host reconstruction and checking consume host
-resources outside the Docker quota. Single-container mode still runs Python locally.
-Simulation and CEC slots retain their existing containerized insertion path.
+1. The **elaborator** runs the submitted Python with its staged helpers and
+   returns a Spire IR graph and declared constants as JSON.
+2. The **judge** reconstructs the graph, emits Verilog and Lean, measures the design
+   and prepares a solution project from the frozen slot. Only the judge has a
+   writable mount of the real DB.
+3. The **builder** gets the solution sources read-only and compiles them in a
+   temporary directory. For strict checks it streams the exported declarations.
+   The judge independently builds the reference, compares the theorem, rechecks
+   SAT certificates and replays the kernel before admitting a design.
+
+The builder also handles library modules and basic checks. Lean-SAT uses `basic`
+for its automatically generated proof. Only `strict` checks the export independently.
+
+The disposable agent uses `SPIRE_PROOF_SANDBOX=0` inside its own container.
+Its provisional proof policy defaults to `basic`. Set `--agent-proof-check strict`
+to run the full check there too. The judge always uses the real slot's policy.
+
+The design's `provenance.json` records `verification.proof_check`,
+`verification.proof_sandbox` and `verification.elaboration_sandbox`. The graph
+determines the admitted hardware. Running the stored Python again could
+produce a different graph. Simulation and CEC keep their existing insertion path.
+
+To test offline, set the image as above and run the following from the checkout.
+The test fixture uses host Lean to freeze a temporary slot before starting Docker.
+The stand-in agent needs no API key.
+
+```bash
+RTLSCOUT_TEST_DOCKER=1 python -m pytest -q tests/test_design_db_slot_run.py -k isolated_lean_promotion
+```
 
 ## Implementation map
 
@@ -239,5 +255,6 @@ Simulation and CEC slots retain their existing containerized insertion path.
   `rtlscout/design_db_slot_run.py`
 - Unified `fill_slot` report: `rtlscout/design_db_fill.py`
 - Local and Docker sandboxes: `rtlscout/sandbox.py`
-- CLI selection: `rtlscout_cli.py`
+- Container entry points in `rtlscout/lean_judge.py`
+- CLI selection in `rtlscout/containers.py`
 - Boundary tests: `tests/test_design_db_slot_run.py`, `tests/test_local_sandbox.py`
