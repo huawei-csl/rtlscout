@@ -197,9 +197,8 @@ def resolve_golden_reference(benchmark, dest_dir: Path) -> Optional[Path]:
 
     produced = dest_dir / SPIREHDL_VERILOG_OUTPUT
     golden_v = dest_dir / "golden.v"
-    if produced.exists():
-        produced.replace(golden_v)
-    if not golden_v.exists():
+    if not produced.is_file():
         raise RuntimeError(
             f"Golden reference compile produced no Verilog ({gr.name})")
+    produced.replace(golden_v)
     return golden_v
