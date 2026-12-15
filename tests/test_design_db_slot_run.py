@@ -780,7 +780,7 @@ def test_direct_orchestrated_mode_exposes_only_candidate_db(tmp_path, monkeypatc
 
 def test_fill_slot_flow_validation(capsys):
     """Flag combinations are validated before any DB is touched."""
-    from rtlscout_cli import main
+    from rtlscout.containers import main
     assert main(["fill-slot", "--slot", "x", "--model", "a:b", "--agent-backend", "react", "--flow", "direct"]) == 1
     assert "needs --agent-backend opencode" in capsys.readouterr().err
     assert main(["fill-slot", "--slot", "x", "--model", "a:b", "--agent-backend", "opencode", "--flow", "eval"]) == 1
