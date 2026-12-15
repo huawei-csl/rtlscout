@@ -885,7 +885,7 @@ def _judge_lean(judge: JudgeContext, spec_key: str, staged: Path, proof: Optiona
 
     result = judge.sandbox.run_command(
         ["python3", "-P", "-m", "spire.design_db.lean.ir_json", str(staged)],
-        SandboxSpec(workdir=staged.parent, network="none", read_only_work_root=True,
+        SandboxSpec(workdir=staged.parent, container_role="elaborator", network="none", read_only_work_root=True,
                     env={"RTLSCOUT_REPO": judge.env["RTLSCOUT_REPO"], "HOME": "/tmp/home"},
                     limits=RunLimits(wall_clock_s=1800)))
     if result.returncode:

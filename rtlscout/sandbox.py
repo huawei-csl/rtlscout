@@ -1,10 +1,9 @@
 """The ``Sandbox`` seam (handover doc §3.1, §5.1b): *where* work runs.
 
-Two roles share this abstraction:
+Two sandbox configurations share this abstraction:
   - **Agent role** — runs the backend (for OpenCode, a shell). One per run.
-  - **Judge role** — runs ``evaluate()`` on the extracted design + the benchmark's own
-    inputs. One per scored candidate. Needed even on the trusted side because
-    ``evaluate()`` *executes* the agent-authored ``.py``.
+  - **Judge** — runs evaluation offline. For Lean promotion the host also uses
+    this configuration for separate elaborator and builder containers.
 
 Two implementations, selected by ``--mode``:
   - ``LocalSandbox`` (this module) — run the work in the current process/container
@@ -46,6 +45,7 @@ class SandboxSpec:
     #   (container mode only; e.g. a shared $SPIREHDL_DB_PATH design DB — LocalSandbox ignores)
     read_only_work_root: bool = False                # expose only workdir, read-only
     stdout_file: Optional[Path] = None                # stream large proof exports directly to disk
+    container_role: Optional[str] = None              # override the name and label only
 
 
 @dataclass
@@ -200,10 +200,10 @@ class ContainerSandbox:
         self._seq = 0
         _install_crash_handlers()
 
-    def _container_name(self) -> str:
+    def _container_name(self, role: str) -> str:
         self._seq += 1
         tag = re.sub(r"[^A-Za-z0-9_.-]", "-", self.session_id)[:40]   # whole id: concurrent runs must not collide
-        return f"rtlscout-{self.role}-{tag}-{self.run_index:03d}-{self._seq:02d}"
+        return f"rtlscout-{role}-{tag}-{self.run_index:03d}-{self._seq:02d}"
 
     def run_callable(self, fn: Callable[[], Any], spec: SandboxSpec) -> Any:
         raise NotImplementedError(
@@ -211,11 +211,12 @@ class ContainerSandbox:
             "reeval uses `python -m rtlscout.reeval` inside the judge container.")
 
     def run_command(self, argv: List[str], spec: SandboxSpec) -> CommandResult:
-        name = self._container_name()
+        role = spec.container_role or self.role
+        name = self._container_name(role)
         labels = [
             "--label", "rtlscout.managed=true",
             "--label", f"rtlscout.session={self.session_id}",
-            "--label", f"rtlscout.role={self.role}",
+            "--label", f"rtlscout.role={role}",
             "--label", f"rtlscout.run={self.run_index}",
             "--label", f"rtlscout.started={int(time.time())}",
         ]

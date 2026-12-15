@@ -44,7 +44,7 @@ def run_judge(judge: JudgeContext, stage: Path, slot: str, db: DesignDB, source:
         while not admission.done() and not solution.exists():
             time.sleep(0.1)
         if not admission.done():
-            worker = SandboxSpec(workdir=solution, read_only_work_root=True, env=env,
+            worker = SandboxSpec(workdir=solution, container_role="builder", read_only_work_root=True, env=env,
                                  mounts_ro=judge.mounts_ro, limits=RunLimits(wall_clock_s=4200),
                                  stdout_file=stage / "output")
             status = {"error": "could not start Lean builder"}

@@ -13,30 +13,57 @@ python -m rtlscout.containers fill-slot \
 The agent proposes designs in a disposable DB. Spire decides which proposals enter the real DB.
 In orchestrated mode the host launches the containers and collects their reports.
 
+## Container architecture
+
+For Lean slots in `--mode orchestrated`, the host launches four container roles.
+All four use **the same Docker image**, selected by `RTLSCOUT_AGENT_IMAGE`.
+The host sets the command, network access and mounts for each role.
+
+| Container | Responsibility | Network | Real DB access |
+|---|---|---|---|
+| **Agent** | Develop designs and proofs in a disposable DB using basic checks by default | Enabled | None |
+| **Elaborator** | Run submitted Python and return Spire IR as JSON | Disabled | None |
+| **Builder** | Compile submitted Lean proofs and library modules | Disabled | None |
+| **Judge** | Verify submissions, measure designs and admit passing candidates | Disabled | Read/write |
+
+In `docker ps`, names start with `rtlscout-agent-`, `rtlscout-elaborator-`,
+`rtlscout-builder-` or `rtlscout-judge-`. The `rtlscout.role` label carries the
+same lowercase role name.
+
 ## Flow at a glance
+
+For a strict Lean submission, the agent finishes before promotion begins.
+The host starts the builder once the judge has prepared the solution project.
 
 ```mermaid
 sequenceDiagram
-    participant R as Real Design DB
     participant H as RTLScout host
-    participant S as Agent sandbox
-    participant C as Candidate DB
-    participant G as Spire insert gate
+    participant A as Agent
+    participant E as Elaborator
+    participant J as Judge
+    participant B as Builder
+    participant R as Real Design DB
 
-    H->>R: Read trusted slot
-    H->>C: Copy only that slot
-    H->>S: Start OpenCode with candidate DB
-    S->>C: Inspect trusted context
-    S->>C: verify / provisional insert
-    H-->>S: Stop and clean up sandbox
-    H->>C: Read new design.py + Proof.lean
-    H->>G: Request admission to the real DB
-    G->>R: Read trusted spec and earlier proofs
-    G->>G: Regenerate circuit and verify proof
+    H->>R: Copy the selected slot
+    H->>A: Start OpenCode with disposable DB
+    A-->>H: Leave proposals in disposable DB and exit
+    H->>E: Stage design.py and helpers
+    E-->>H: Return Spire IR and constants as JSON
+    H->>J: Submit graph, sources and proof
+    J->>R: Read frozen slot and earlier proofs
+    J-->>H: Publish solution project
+    par Reference build
+        J->>J: Build the reference
+    and Solution build
+        H->>B: Mount solution sources read-only
+        B-->>H: Stream exported declarations
+        H-->>J: Deliver export
+    end
+    J->>J: Compare exports and replay the kernel
     alt verification passes
-        G->>R: Atomically admit design + circuit + proof
+        J->>R: Admit design with proof and metrics
     else verification fails
-        G-->>H: Reject; real DB stays unchanged
+        J-->>H: Report rejection
     end
 ```
 
@@ -216,8 +243,9 @@ of promotion, on Lean library modules (promoted first, see step 4) and on prior 
 
 ## Lean promotion in orchestrated mode
 
-The host launches three offline sibling containers. Each gets its own CPU and
-memory limits. No container needs a Docker socket or nested Bubblewrap.
+After the agent exits, the host launches the offline containers as needed.
+Each gets its own CPU and memory limits. No container needs a Docker socket
+or nested Bubblewrap.
 
 1. The **elaborator** runs the submitted Python with its staged helpers and
    returns a Spire IR graph and declared constants as JSON.

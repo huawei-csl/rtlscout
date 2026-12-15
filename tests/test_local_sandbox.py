@@ -72,8 +72,11 @@ def test_isolated_worker_mounts_only_its_inputs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", capture)
     out = tmp_path / "export"
-    sandbox.run_command(["build"], SandboxSpec(workdir=solution, read_only_work_root=True, stdout_file=out))
+    sandbox.run_command(["build"], SandboxSpec(workdir=solution, container_role="builder",
+                                               read_only_work_root=True, stdout_file=out))
     cmd, = calls
+    assert cmd[cmd.index("--name") + 1].startswith("rtlscout-builder-")
+    assert "rtlscout.role=builder" in cmd
     mounts = [cmd[i + 1] for i, x in enumerate(cmd) if x == "-v"]
     assert set(mounts) == {f"{p}:{p}:ro" for p in (solution, launcher, repo / "rtlscout", repo / "deps/spire-hdl/src")}
     assert cmd[cmd.index("--network") + 1] == "none"

@@ -883,7 +883,14 @@ def test_isolated_lean_promotion(lean_slot, tmp_path, monkeypatch, policy, tampe
         monkeypatch.delenv("ELAN_HOME", raising=False)
     agent = _fake_opencode(root, tamper=tamper)
     agent.write_text(agent.read_text().replace(f"#!{sys.executable}", "#!/usr/bin/env python3"))
-    monkeypatch.setattr(sandbox, "make_agent_sandbox", sandbox.make_judge_sandbox)
+    make_agent = sandbox.make_agent_sandbox
+
+    def offline_agent(*args, **kwargs):
+        agent = make_agent(*args, **kwargs)
+        agent.network = "none"
+        return agent
+
+    monkeypatch.setattr(sandbox, "make_agent_sandbox", offline_agent)
     report = run_slot_agent(lean_slot["key"], model="test:offline", db=lean_slot["db"], wall_clock_min=5,
                             work_root=root, mode="orchestrated", opencode_bin=str(agent), agent_proof_check=policy)
     if tamper:
@@ -922,6 +929,7 @@ def test_elaborator_cannot_supply_a_verdict(tmp_path):
                 env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(SPIRE / "src"), str(SPIRE.parents[1])))}
                 return subprocess.run([sys.executable, *argv[1:]], cwd=spec.workdir, env=env,
                                       capture_output=True, text=True)
+            assert spec.container_role == "elaborator"
             assert spec.network == "none" and spec.read_only_work_root and not spec.mounts_rw
             assert (spec.workdir / "csa.py").is_file()
             assert str(real.root) not in argv
