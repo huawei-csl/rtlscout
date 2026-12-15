@@ -5,6 +5,7 @@ ENV ELAN_HOME=/opt/elan PATH=/opt/elan/bin:${PATH}
 
 # Historical slots and new strict slots specify different lean-toolchain files.
 RUN curl -fsSL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz \
+ && echo '42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  /tmp/elan.tgz' | sha256sum -c - \
  && tar -C /tmp -xzf /tmp/elan.tgz \
  && /tmp/elan-init -y --no-modify-path --default-toolchain leanprover/lean4:v4.36.0 \
  && elan toolchain install leanprover/lean4:v4.36.0 \
