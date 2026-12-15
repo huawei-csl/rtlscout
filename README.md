@@ -349,7 +349,7 @@ recompiled with forced (`pin=`-style) selections and measured for real (`--all-d
 to all admitted designs). An example report (sat_mac4_par, GLM-5.2) is checked in at
 [artifacts/db_run_visualizations/sat_mac4_par_glm-5.2_visualization.html](artifacts/db_run_visualizations/sat_mac4_par_glm-5.2_visualization.html).
 
-### Filling a slot (`rtlscout_cli.py fill-slot`)
+### Filling a slot (`python -m rtlscout.containers fill-slot`)
 
 See [README_fill_slot_direct.md](README_fill_slot_direct.md) for the direct OpenCode flow, sandbox
 boundaries, and the relationship between candidate submission and the authoritative Spire gate.
@@ -362,8 +362,8 @@ One command fills **one slot** with verified candidates; two axes select how:
 | `--agent-backend opencode` | not implemented yet | **slot-first**: the agent works in a disposable, slot-only DB — `spire db verify` provides feedback and `spire db insert` records proposals. After the sandbox stops, the trusted host promotes only `design.py` + `Proof.lean` through the real Spire gate, which regenerates all derived artifacts. No `./evaluate_design`; default flow for opencode. |
 
 ```bash
-python rtlscout_cli.py fill-slot --slot mmac --model openrouter:z-ai/glm-5.2                       # react, eval
-python rtlscout_cli.py fill-slot --slot mmac --model openrouter:z-ai/glm-5.2 \
+python python -m rtlscout.containers fill-slot --slot mmac --model openrouter:z-ai/glm-5.2                       # react, eval
+python python -m rtlscout.containers fill-slot --slot mmac --model openrouter:z-ai/glm-5.2 \
     --agent-backend opencode --wall-clock-min 20 [--mode orchestrated] \
     [--source agent:rtl-slot] [--work-root runs/x]                                               # opencode, direct
 ```

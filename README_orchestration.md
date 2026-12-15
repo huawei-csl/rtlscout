@@ -18,7 +18,7 @@ sandboxed campaigns.
 | `--reeval` | flag | off | force the authoritative re-score on the **react** path too (always on for opencode) |
 | `--wall-clock-min` | minutes | `10` | hard per-run budget for the **opencode** agent (`0` = no limit) |
 | `--design-db-skills` | flag | off | **opencode** only: add the design-DB skills layer (skills + subagents + DB handover) — [main README](README.md#skill-based-flow---agent-backend-opencode---design-db-skills) |
-| `rtlscout_cli.py fill-slot --agent-backend opencode --flow direct` | command | – | slot-first OpenCode run on one design-DB slot (no benchmark, no `./evaluate_design`); admitted designs re-audited against the frozen oracle — [main README](README.md#filling-a-slot-rtlscout_clipy-fill-slot) |
+| `python -m rtlscout.containers fill-slot --agent-backend opencode --flow direct` | command | – | slot-first OpenCode run on one design-DB slot (no benchmark, no `./evaluate_design`); admitted designs re-audited against the frozen oracle — [main README](README.md#filling-a-slot-rtlscout_clipy-fill-slot) |
 | `--design-db-path` | path | auto | design-DB root when the layer is on (multirun defaults to a shared `<runs-root>/design_db` campaign DB; identity-mounted rw into orchestrated agent containers) |
 
 ```bash
@@ -107,23 +107,18 @@ flowchart LR
 
 ## Orchestrated direct slot flow (`fill-slot --mode orchestrated`)
 
-The agent container sees a disposable slot DB. For Lean slots, `--agent-proof-check basic`
-(default) or `strict` selects its provisional check. The offline judge container elaborates
-each candidate from read-only source. The host generates both circuit representations,
-runs the target slot's check with Bubblewrap and publishes accepted designs. This requires
-working `bwrap` and the slot's Lean toolchain on the host. See the
-[direct flow](README_fill_slot_direct.md#lean-promotion-in-orchestrated-mode).
-Other oracles run `spire db insert` in the judge container with the real DB mounted writable.
+In an orchestrated Lean run the host starts four container roles from the
+same image. The Agent works in a disposable database. The Elaborator runs
+submitted Python and returns Spire IR as JSON. The Builder compiles and exports
+the submitted Lean proof. The Judge checks it against the frozen contract,
+measures the design and writes accepted entries to the real database.
+Only the Agent has network access.
 
-Containers self-provision from the mounts via `.devcontainer/entrypoint_agent.sh` (passed as the
-sandbox `bootstrap`): the repo-pinned spire (`deps/spire-hdl`, src layout) comes in over `PYTHONPATH`
-with a `spire` CLI wrapper, the Lean toolchain rides in as a read-only mount of the host's
-`ELAN_HOME`, and the XDG dirs are pointed at the writable `HOME` (the image bakes
-`XDG_CACHE_HOME=/home/vscode/.cache`, which is unwritable at the host uid and otherwise pins
-opencode to its stale baked model catalog). Nothing is installed and no network is needed, so the
-same bootstrap serves the `network=none` judges. The baked image only needs toolchains (opencode,
-yosys/abc; lake once stage 5 lands) — code always comes from the mounted repo, so images cannot go
-stale against it.
+The agent uses basic proof checking by default. Use `--agent-proof-check strict`
+to change its provisional check. Promotion follows the target slot's policy.
+The OptiLean image includes Lean and OpenCode. The host needs Docker, RTLScout
+and Spire. See the [container roles and setup](README_fill_slot_direct.md#container-architecture)
+for mount details, optional development overrides and an offline test.
 
 ---
 

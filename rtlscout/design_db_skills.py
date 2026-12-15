@@ -8,7 +8,6 @@ artifact is the ``db-score`` wrapper (baked repo/python paths — the same patte
 backend's ``opencode.json`` next to the primary ``rtl`` agent.
 
 Stdlib-only on purpose: no spire imports, so provisioning can never break a spire-less install.
-Design: ``metadocuments/DESIGN_DB_SKILLS_APPROACH.md``. The subprocess launchers in
 """
 from __future__ import annotations
 

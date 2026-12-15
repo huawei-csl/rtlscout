@@ -143,7 +143,7 @@ Worked examples (proved and admitted through the gate; axioms `[propext, Quot.so
   the shape via `init0_heights` (`rfl`) and `le2_of_fold` (`decide`), `eval_p_toNat`, `eval_p`.
 - `examples/bw4_signed.py` + `examples/Bw4Proof.lean` — the signed variant: same fold lemmas, `init_eq` by `rfl`,
   `init_V` via `bwHeap_V_int`, `eval_p : (eval i).p = mulSS 8 i.a i.b`. The same text checks at every width we
-  tried (the scaling study in `metadocuments/scaling_study` runs it up to 24 bits signed and 48 unsigned).
+  tried, up to 24 bits signed and 48 unsigned.
 
 ## Part C — a fold in a design with registers
 
