@@ -19,6 +19,6 @@ RUN curl -fsSL -o /tmp/oc.tgz https://github.com/anomalyco/opencode/releases/dow
 # Install from a temporary build mount so the source checkout is not an image layer.
 RUN --mount=type=bind,target=/src,readwrite \
     uv pip install --no-cache --python /home/vscode/pyenv_eda/bin/python /src/deps/spire-hdl /src \
- && chmod -R a+rX /home/vscode
+ && chmod o+x /home/vscode
 USER vscode
 RUN lean --version && lake --version && opencode --version && spire db --help >/dev/null
