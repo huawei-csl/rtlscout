@@ -26,7 +26,7 @@ def _fingerprint(d: Path):
 @requires_verilator
 @requires_yosys
 def test_run_eval_cli_sandbox_leaves_source_pristine(tmp_path):
-    """run_eval.py's default mode runs in a throwaway sandbox: the source dir
+    """rtlscout.run_eval's default mode runs in a throwaway sandbox: the source dir
     (e.g. a benchmark context/) must be byte-and-mtime identical afterwards —
     no tb.sv/vectors.dat overlay, no obj_dir, no design.v."""
     import subprocess, sys
@@ -39,7 +39,7 @@ def test_run_eval_cli_sandbox_leaves_source_pristine(tmp_path):
 
     before = _fingerprint(src)
     proc = subprocess.run(
-        [sys.executable, "run_eval.py", str(src / "design.sv"),
+        [sys.executable, "-m", "rtlscout.run_eval", str(src / "design.sv"),
          "--benchmark", str(SIMPLE_ADDER_ROOT), "--cost-metric", "yosys_cells"],
         cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=300,
     )
@@ -61,7 +61,7 @@ def test_run_eval_cli_in_place(tmp_path):
     (src / "design.sv").write_text(SIMPLE_ADDER_VERILOG)
 
     proc = subprocess.run(
-        [sys.executable, "run_eval.py", str(src / "design.sv"), "--in-place",
+        [sys.executable, "-m", "rtlscout.run_eval", str(src / "design.sv"), "--in-place",
          "--benchmark", str(SIMPLE_ADDER_ROOT), "--cost-metric", "yosys_cells"],
         cwd=Path(__file__).parent.parent, capture_output=True, text=True, timeout=300,
     )
@@ -103,7 +103,7 @@ def test_run_eval_simple_adder(tmp_path):
 
 @requires_yosys
 def test_run_eval_skip_sim_cec_only(tmp_path):
-    """run_rtl_sim=False (run_eval.py --skip-rtl-sim / db-score): no testbench needed,
+    """run_rtl_sim=False (rtlscout.run_eval --skip-rtl-sim / db-score): no testbench needed,
     correctness is skipped, pass comes from the CEC verdict alone — and pass_rate is
     None (not measured), not a misleading 0.0 on a formally proven pass."""
     from rtlscout.evaluation import evaluate
@@ -122,6 +122,29 @@ def test_run_eval_skip_sim_cec_only(tmp_path):
     assert result.pass_rate is None
     d = result.to_dict()
     assert d["pass_rate"] is None and d["correctness"] is None
+
+
+@requires_verilator
+@requires_yosys
+def test_empty_reply_is_stored_as_an_empty_string(tmp_path, monkeypatch):
+    """An assistant turn without text or tool calls (a reply cut at the completion cap) goes into the history
+    with content "" and not null: Xiaomi's endpoint rejects every later request of a conversation whose
+    assistant message has neither content nor tool calls."""
+    monkeypatch.setenv("RTLSCOUT_ALLOW_DONE", "1")
+    from rtlscout.benchmarks import load_benchmark
+    from rtlscout.fake_provider import _SCRIPT_REGISTRY, register_fake_script
+    from rtlscout.llm_client import ChatResponse, TokenUsage
+    from rtlscout.runner import run_agent_on_benchmark
+
+    empty = ChatResponse(content=None, tool_calls=[], usage=TokenUsage(input_tokens=10, output_tokens=0),
+                         finish_reason="length")
+    register_fake_script("simple_adder_empty_first", [empty] + list(_SCRIPT_REGISTRY["simple_adder_pass"]))
+    result = run_agent_on_benchmark(load_benchmark(SIMPLE_ADDER_ROOT), model="simple_adder_empty_first",
+                                    runs_dir=tmp_path / "runs", max_steps=10, provider="fake")
+    assert result.passed and result.num_steps == 4
+    assistant = [m for m in result.messages if m["role"] == "assistant"]
+    assert assistant[0] == {"role": "assistant", "content": ""} and all(m["content"] is not None for m in assistant)
+    assert result.messages[result.messages.index(assistant[0]) + 1]["content"].startswith("[Step 1/10] Empty reply")
 
 
 @requires_verilator

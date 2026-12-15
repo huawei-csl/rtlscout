@@ -89,6 +89,38 @@ def test_resolve_golden_reference_verilog(tmp_path):
     assert out == (tmp_path / "ref.v")
 
 
+def test_missing_generated_verilog_rejects_stale_golden(tmp_path):
+    from types import SimpleNamespace
+    from rtlscout.equivalence import resolve_golden_reference
+
+    generator = tmp_path / "source.py"
+    generator.write_text("# exits zero without writing design.v\n")
+    dest = tmp_path / "_golden"
+    dest.mkdir()
+    (dest / "golden.v").write_text(ADDER_PLUS)
+    bench = SimpleNamespace(golden_reference=generator)
+    with pytest.raises(RuntimeError, match="produced no Verilog"):
+        resolve_golden_reference(bench, dest)
+
+
+def test_fresh_golden_replaces_previous_reference(tmp_path):
+    from types import SimpleNamespace
+    from rtlscout.equivalence import resolve_golden_reference
+
+    generator = tmp_path / "source.py"
+    generator.write_text(
+        "from pathlib import Path\n"
+        f"Path('design.v').write_text({ADDER_MINUS!r})\n"
+    )
+    dest = tmp_path / "_golden"
+    dest.mkdir()
+    (dest / "golden.v").write_text(ADDER_PLUS)
+    bench = SimpleNamespace(golden_reference=generator)
+    out = resolve_golden_reference(bench, dest)
+    assert out == dest / "golden.v"
+    assert out.read_text() == ADDER_MINUS
+
+
 # ── integration tests: evaluate() gating ─────────────────────────────────────
 
 def _make_workspace(tmp_path):
