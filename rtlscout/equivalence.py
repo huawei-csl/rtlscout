@@ -121,7 +121,7 @@ def run_cec(
                          error="failed to synthesize golden reference to BLIF",
                          log="\n".join(logs))
 
-    abc_cmd = f"cec {golden_blif} {design_blif}; print_stats -S;"
+    abc_cmd = f"cec {golden_blif.name} {design_blif.name}"
     try:
         proc = subprocess.run(
             ["yosys-abc", "-c", abc_cmd],

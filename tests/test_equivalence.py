@@ -1,6 +1,7 @@
 """Tests for combinational equivalence checking (CEC)."""
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -29,8 +30,18 @@ endmodule
 
 @requires_yosys
 @requires_yosys_abc
-def test_run_cec_equivalent(tmp_path):
+def test_run_cec_equivalent(tmp_path, monkeypatch):
     from rtlscout.equivalence import run_cec
+
+    abc_calls = []
+    real_run = subprocess.run
+
+    def record_abc(argv, *args, **kwargs):
+        if Path(argv[0]).name == "yosys-abc":
+            abc_calls.append((list(argv), Path(kwargs["cwd"])))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record_abc)
 
     (tmp_path / "design.v").write_text(ADDER_PLUS)
     (tmp_path / "golden.v").write_text(ADDER_PLUS)
@@ -43,6 +54,9 @@ def test_run_cec_equivalent(tmp_path):
     # on a pass the _cec scratch (mitre BLIFs) is removed — the log is captured
     assert not (tmp_path / "_cec").exists()
     assert r.log
+    assert abc_calls == [
+        (["yosys-abc", "-c", "cec golden.blif design.blif"], tmp_path.resolve() / "_cec")
+    ]
 
 
 @requires_yosys
