@@ -41,3 +41,34 @@ def _env_with_repo_on_path():
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(REPO), env.get("PYTHONPATH")) if p)
     return env
+
+
+@pytest.mark.parametrize("module,runner", [
+    ("run_benchmark", "run_agent_on_benchmark"),
+    ("run_multirun", "run_multirun"),
+])
+def test_wall_clock_budget(module, runner, monkeypatch):
+    """Only an explicit zero may disable the OpenCode time limit."""
+    from types import SimpleNamespace
+
+    cli = importlib.import_module("rtlscout." + module)
+    budgets = []
+
+    def capture(*args, **kwargs):
+        budgets.append(kwargs["backend_cfg"].wall_clock_s)
+        return SimpleNamespace(passed=False)
+
+    monkeypatch.setattr(cli, runner, capture)
+    if module == "run_benchmark":
+        monkeypatch.setattr(cli, "load_benchmarks", lambda *_: [object()])
+    args = ["--benchmark", "simple_adder", "--model", "fake:simple_adder_pass", "--agent-backend", "opencode"]
+    cli.main(args)
+    for minutes in ("0", "0.01", "1.5"):
+        cli.main(args + ["--wall-clock-min", minutes])
+    assert budgets == [600, 0, 1, 90]
+
+    for invalid in ("-1", "nan", "inf"):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(args + ["--wall-clock-min", invalid])
+        assert exc.value.code == 2
+    assert len(budgets) == 4
