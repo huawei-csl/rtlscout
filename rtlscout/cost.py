@@ -741,15 +741,15 @@ class _YosysStatCost(CostMetric):
         tb = workdir / "tb.sv"
         if not tb.exists():
             return None
-        from rtlscout.correctness import parse_testbench_checks, simulate
+        from rtlscout.correctness import parse_testbench_summary, simulate
         sim = simulate([netlist, tb], "tb", workdir)
-        if not sim.ok:
-            try:
-                checks = parse_testbench_checks(sim.stdout, sim.stderr)
-            except Exception:   # tb died before printing any summary
-                checks = []
-            fails = sum(1 for c in checks if not c.get("passed"))
-            detail = (f"{fails}/{len(checks)} checks failed" if checks
+        try:
+            total, fails = parse_testbench_summary(sim.stdout, sim.stderr)
+        except ValueError:
+            # Preserve exit-status-only behavior when there is no usable summary.
+            total = fails = 0
+        if not sim.ok or fails > 0:
+            detail = (f"{fails}/{total} checks failed" if total or fails
                       else (sim.stdout + sim.stderr).strip()[-300:] or
                       "testbench produced no output")
             return ("Post-synth netlist re-simulation failed: the synthesized "
