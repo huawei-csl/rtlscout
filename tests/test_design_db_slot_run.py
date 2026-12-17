@@ -17,9 +17,6 @@ import pytest
 
 SPIRE = Path(__file__).resolve().parents[1] / "deps" / "spire-hdl"
 HELPERS = SPIRE / "testing" / "design_db"
-requires_lean = pytest.mark.skipif(
-    not (HELPERS / "lean_matmul_helper.py").exists() or shutil.which("lake") is None,
-    reason="spire Lean helpers or lake not found")
 
 
 def _load(name):
@@ -31,6 +28,9 @@ def _load(name):
 @pytest.fixture
 def lean_slot(tmp_path):
     """A Lean-gated matmul slot with the Mmac layer, in a fresh DB."""
+    if shutil.which("lake") is None:
+        pytest.skip("Lean slot tests require lake")
+
     from spire.design_db import add_spec, freeze_lean_verification, register_slot, seed_original
     from spire.design_db.lean.bridge import collect_signed_arith_shapes
     from unittest.mock import patch
@@ -77,7 +77,6 @@ sys.exit(0)
     return script
 
 
-@requires_lean
 def test_provisioning_is_slot_first(lean_slot, tmp_path):
     from rtlscout.design_db_slot_run import _slot_info, render_slot_agents_md
     from spire.design_db import DesignDB
@@ -252,7 +251,6 @@ def test_contract_slot_agents_md(tmp_path):
         render_slot_agents_md(_slot_info(d, key), key, source="agent:rtl-slot", db_root=Path(d.root))
 
 
-@requires_lean
 def test_contract_slot_agents_md_for_a_starting_point_that_is_not_admitted(tmp_path):
     """A slot frozen with Spire's `starting_point_admitted: false`: AGENTS.md says that the slot holds no design yet,
     why the starting point is not one (from the freeze record) and what the commands do. The text of every other
@@ -787,7 +785,6 @@ def test_fill_slot_flow_validation(capsys):
     assert "not implemented yet" in capsys.readouterr().err
 
 
-@requires_lean
 def test_fill_slot_direct_maps_to_fill_report(lean_slot, tmp_path):
     """Direct flow returns the unified FillReport with trusted promotion verdicts."""
     from rtlscout.design_db_fill import fill_slot
