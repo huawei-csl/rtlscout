@@ -22,7 +22,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional, Sequence, Tuple
 
 # Timeout (seconds) for each yosys/yosys-abc subprocess in the CEC flow.
 CEC_TIMEOUT = int(os.environ.get("CEC_TIMEOUT", "120"))
@@ -37,9 +37,9 @@ class CECResult:
     log: str = ""                 # combined yosys + abc output (caller truncates)
 
 
-def _synth_to_blif(src: Path, top: Optional[str], out_blif: Path,
+def _synth_to_blif(sources: Sequence[Path], top: Optional[str], out_blif: Path,
                    cwd: Path, timeout: int) -> Tuple[bool, str]:
-    """Synthesize one Verilog/SV file to a flattened BLIF netlist.
+    """Synthesize the Verilog/SV sources to a flattened BLIF netlist.
 
     Returns (ok, log).  ``ok`` is True only if yosys exited 0 and the BLIF
     was written.
@@ -48,7 +48,7 @@ def _synth_to_blif(src: Path, top: Optional[str], out_blif: Path,
         return False, "yosys not found"
     hierarchy = f"hierarchy -top {top}" if top else "hierarchy -auto-top"
     script = "; ".join([
-        f"read_verilog -sv {src}",
+        *(f'read_verilog -sv "{src.resolve()}"' for src in sources),
         hierarchy,
         "proc", "opt", "techmap", "opt",
         "synth -flatten",
@@ -62,16 +62,16 @@ def _synth_to_blif(src: Path, top: Optional[str], out_blif: Path,
             cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return False, f"yosys synth timed out ({src.name})"
+        return False, f"yosys synth timed out ({out_blif.name})"
     except Exception as e:  # pragma: no cover - defensive
-        return False, f"yosys synth error ({src.name}): {e}"
+        return False, f"yosys synth error ({out_blif.name}): {e}"
     log = (proc.stdout or "") + (proc.stderr or "")
     ok = proc.returncode == 0 and out_blif.exists()
     return ok, log
 
 
 def run_cec(
-    design_file: Path,
+    design_file: Path | Sequence[Path],
     reference_file: Path,
     workdir: Path,
     design_top_module: Optional[str] = None,
@@ -80,23 +80,34 @@ def run_cec(
 ) -> CECResult:
     """Check combinational equivalence of *design_file* vs *reference_file*.
 
-    Both are synthesized to BLIF with Yosys, then compared with
+    The design may be one file or an ordered sequence of sources for one
+    top module. Both sides are synthesized to BLIF with Yosys, then compared with
     ``yosys-abc``'s ``cec`` command.  The reference is synthesized with the
     design's top module name when no separate ``reference_top_module`` is given.
     """
-    design_file = Path(design_file)
+    single_file = isinstance(design_file, (str, os.PathLike))
+    sources = [Path(design_file)] if single_file else [Path(p) for p in design_file]
     reference_file = Path(reference_file)
     workdir = Path(workdir).resolve()
 
+    if not sources:
+        return CECResult(ran=False, equivalent=None, tool_ok=False, error="no design files found")
+    for src in sources:
+        if not src.is_file():
+            return CECResult(ran=True, equivalent=None, tool_ok=False,
+                             error=f"design file not found: {src}")
+    if not reference_file.is_file():
+        return CECResult(ran=True, equivalent=None, tool_ok=False,
+                         error=f"reference file not found: {reference_file}")
+    # Never prove a discovered reference against itself or silently drop it
+    # from just the proof. Explicit single-file comparisons remain valid.
+    if not single_file and any(src.samefile(reference_file) for src in sources):
+        return CECResult(ran=False, equivalent=None, tool_ok=False,
+                         error="golden reference among design sources: name the design file "
+                               "or move the reference outside the workspace")
     if shutil.which("yosys") is None or shutil.which("yosys-abc") is None:
         return CECResult(ran=True, equivalent=None, tool_ok=False,
                          error="yosys/yosys-abc not found")
-    if not design_file.exists():
-        return CECResult(ran=True, equivalent=None, tool_ok=False,
-                         error=f"design file not found: {design_file}")
-    if not reference_file.exists():
-        return CECResult(ran=True, equivalent=None, tool_ok=False,
-                         error=f"reference file not found: {reference_file}")
 
     cec_dir = workdir / "_cec"
     cec_dir.mkdir(parents=True, exist_ok=True)
@@ -106,14 +117,14 @@ def run_cec(
     ref_top = reference_top_module or design_top_module
 
     logs = []
-    d_ok, d_log = _synth_to_blif(design_file.resolve(), design_top_module,
+    d_ok, d_log = _synth_to_blif(sources, design_top_module,
                                  design_blif, cec_dir, timeout)
     logs.append("=== design synth ===\n" + d_log)
     if not d_ok:
         return CECResult(ran=True, equivalent=None, tool_ok=False,
                          error="failed to synthesize design to BLIF",
                          log="\n".join(logs))
-    g_ok, g_log = _synth_to_blif(reference_file.resolve(), ref_top,
+    g_ok, g_log = _synth_to_blif([reference_file], ref_top,
                                  golden_blif, cec_dir, timeout)
     logs.append("=== golden synth ===\n" + g_log)
     if not g_ok:
@@ -134,6 +145,10 @@ def run_cec(
     abc_out = (proc.stdout or "") + (proc.stderr or "")
     logs.append("=== abc cec ===\n" + abc_out)
     full_log = "\n".join(logs)
+
+    if proc.returncode != 0:
+        return CECResult(ran=True, equivalent=None, tool_ok=False,
+                         error=f"yosys-abc exited with status {proc.returncode}", log=full_log)
 
     # Parse verdict. Check NOT-equivalent first so "Networks are NOT
     # EQUIVALENT" is never misread as the equivalent case.
