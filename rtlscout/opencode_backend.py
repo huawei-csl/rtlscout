@@ -290,12 +290,16 @@ def write_eval_wrapper(req: "BackendRequest") -> Path:
     return wrapper
 
 
-def write_remaining_time_wrapper(req: "BackendRequest") -> Path:
+def write_remaining_time_wrapper(req: "BackendRequest", check: Optional[str] = None) -> Path:
     """Write an executable `remaining_time` command into the workspace so the agent can check
     how much wall-clock budget is left. It reads the deadline file the backend stamps at
-    launch (an absolute path, so it works from any cwd and in a fresh container)."""
+    launch (an absolute path, so it works from any cwd and in a fresh container).
+
+    With `check` (a shell command that prints one line or nothing), every call also runs it and prints its line under
+    the time left; a failing command prints nothing."""
     deadline_file = (req.workdir / "_deadline_epoch").resolve()
     wrapper = req.workspace / "remaining_time"
+    shown = f"{check} 2>/dev/null || true\n" if check else ""
     wrapper.write_text(
         "#!/usr/bin/env bash\n"
         "# Remaining wall-clock budget for this optimization run.\n"
@@ -304,6 +308,7 @@ def write_remaining_time_wrapper(req: "BackendRequest") -> Path:
         'rem=$(( deadline - $(date +%s) )); [ "$rem" -lt 0 ] && rem=0\n'
         'printf "Remaining wall-clock budget: %dm %02ds (%ds total). Keep optimizing until near '
         'zero; do not stop early.\\n" $((rem/60)) $((rem%60)) "$rem"\n'
+        + shown
     )
     wrapper.chmod(0o755)
     return wrapper

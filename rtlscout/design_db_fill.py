@@ -29,14 +29,17 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from spire.design_db import DesignDB, DesignDBError, insert_design, seed_original
-from spire.design_db.verify import VerificationError
+from spire.design_db.verify import VerificationError, read_verification
 # Reuse the S3 harness internals for the advisory tb (same-family repos, deliberate reuse).
 from spire.design_db.verify_sim import (_ports_split, _run_verilator, _tb_text, _top_module_name,
                                         generate_auto_stimulus)
 
 #: objective (selection vocabulary) -> RTLScout cost metric driving the campaign. PPA metrics need
 #: the tech_eval/OpenROAD stack per eval — 'transistors' is the fast, always-available default.
-OBJECTIVE_TO_COST = {"area": "transistors", "delay": "delay", "adp": "area_delay_product"}
+#: The cycle objectives of contract slots: Spire's `arp` (mean cycles per run) ranks like `area_runtime_product`
+#: (cycles summed over the runs), `warp` is the worst-case product.
+OBJECTIVE_TO_COST = {"area": "transistors", "delay": "delay", "adp": "area_delay_product",
+                     "arp": "area_runtime_product", "warp": "worst_area_runtime_product"}
 
 FILL_MODEL_ENV = "RTLSCOUT_FILL_MODEL"
 
@@ -51,9 +54,18 @@ class FillReport:
     rejected: int = 0
     errors: List[str] = field(default_factory=list)
     runs_root: Optional[str] = None
+    backend: str = "react"
+    flow: str = "eval"
+    audit: Dict[str, Dict[str, str]] = field(default_factory=dict)   # direct flow: trusted promotion verdicts
 
     def to_dict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
+
+    @property
+    def ok(self) -> bool:
+        if self.flow == "direct":
+            return bool(self.admitted) and all(a["verdict"] == "PASS" for a in self.audit.values())
+        return bool(self.admitted or self.deduped or self.seeded)
 
 
 def _load_slot(db: Optional[Any], spec_key: str):
@@ -149,27 +161,45 @@ def _harvest_candidates(runs_root: Path) -> List[Path]:
     return files
 
 
-def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None,
+def fill_slot(spec_key: str, *, model: str, db: Optional[Any] = None, backend: str = "react", flow: str = "eval",
+              wall_clock_min: float = 10.0, source: str = "agent:rtl-slot", work_root: Optional[Path] = None,
+              opencode_bin: str = "opencode", mode: str = "single-container",
               objective: str = "area", cost_metric: Optional[str] = None,
               module_name: Optional[str] = None, total_runs: int = 1, max_steps: int = 12,
-              max_concurrent: int = 1, language: str = "verilog",
+              max_concurrent: int = 1, language: str = "spirehdl",
               n_advisory_vectors: int = 64, sim_budget_s: float = 300.0,
-              keep_runs: bool = False, seed_baseline: bool = True) -> FillReport:
+              keep_runs: bool = False, seed_baseline: bool = True, agent_cpus: Optional[float] = None,
+              agent_memory: Optional[str] = None, reference_db: Optional[Any] = None,
+              agent_proof_check: str = "basic") -> FillReport:
     """Run an RTLScout campaign against one slot and admit every passing candidate.
 
     Raises ``DesignDBError`` for unusable slots (unknown / unverified — freeze a verification
     first: ``spire db set-verification --slot <key> …``).
     """
+    if flow == "direct":
+        if backend != "opencode":
+            raise DesignDBError("flow 'direct' needs backend 'opencode' (the react agent has no shell for spire db)")
+        return _fill_slot_direct(spec_key, model=model, db=db, wall_clock_min=wall_clock_min, source=source,
+                                 work_root=work_root, opencode_bin=opencode_bin, mode=mode, agent_cpus=agent_cpus,
+                                 agent_memory=agent_memory, reference_db=reference_db,
+                                 agent_proof_check=agent_proof_check)
+    if agent_proof_check != "basic":
+        raise DesignDBError("--agent-proof-check requires flow 'direct'")
+    if reference_db is not None:
+        raise DesignDBError("a reference DB needs flow 'direct'")
+    if backend != "react":
+        raise DesignDBError("backend 'opencode' with flow 'eval' is not implemented yet; use flow 'direct'")
+
     d, slot, spec = _load_slot(db, spec_key)
-    verification = d.read_json(slot / "verification.json", None)
+    verification = read_verification(d, spec_key)
     if verification is None:
         raise DesignDBError(
             "slot has no frozen verification — freeze one first: "
             "spire db set-verification --slot <key> [--cec | --auto | --stimulus <file>]")
 
     report = FillReport(spec_key=spec_key)
-    if seed_baseline:
-        report.seeded = seed_original(spec_key, db=db).design_id
+    if seed_baseline and (verification.get("starting_point") or {}).get("admitted", True) is not False:
+        report.seeded = seed_original(spec_key, db=db).design_id     # not a starting point frozen as not admitted
 
     module = module_name or _sanitize(spec.get("name", "design"))
     from rtlscout.cost import COST_METRICS  # rtlscout-side import, deliberately local
@@ -239,3 +269,22 @@ def rtlscout_fill(spec_key: str, db_root: Optional[Any] = None, objective: str =
 
 
 # --- db score: per-technology PPA enrichment ---------------------------------------------------
+
+
+def _fill_slot_direct(spec_key: str, *, model: str, db: Optional[Any], wall_clock_min: float, source: str,
+                      work_root: Optional[Path], opencode_bin: str, mode: str, agent_cpus: Optional[float] = None,
+                      agent_memory: Optional[str] = None, reference_db: Optional[Any] = None,
+                      agent_proof_check: str = "basic") -> FillReport:
+    """`--flow direct`: one OpenCode agent works on the slot itself (no benchmark, no ./evaluate_design);
+    it proposes in a disposable DB, then the trusted host promotes through Spire's gate."""
+    from rtlscout.design_db_slot_run import run_slot_agent
+    r = run_slot_agent(spec_key, model=model, db=db, wall_clock_min=wall_clock_min, source=source,
+                       work_root=work_root, opencode_bin=opencode_bin, mode=mode, agent_cpus=agent_cpus,
+                       agent_memory=agent_memory, reference_db=reference_db,
+                       agent_proof_check=agent_proof_check)
+    errors = [] if r.returncode in (0, 124) else [f"opencode exited {r.returncode}"]
+    if r.timed_out:
+        errors.append("wall clock reached (agent terminated; submitted candidates still gated)")
+    rejected = sum(v["verdict"] == "FAIL" for v in r.audit.values())
+    return FillReport(spec_key=spec_key, admitted=list(r.admitted), attempted=len(r.audit), rejected=rejected, errors=errors,
+                      runs_root=r.workdir, backend="opencode", flow="direct", audit=dict(r.audit))

@@ -349,11 +349,35 @@ recompiled with forced (`pin=`-style) selections and measured for real (`--all-d
 to all admitted designs). An example report (sat_mac4_par, GLM-5.2) is checked in at
 [artifacts/db_run_visualizations/sat_mac4_par_glm-5.2_visualization.html](artifacts/db_run_visualizations/sat_mac4_par_glm-5.2_visualization.html).
 
-### Non-agentic tools (campaign filler & scorer)
+### Filling a slot (`python -m rtlscout.containers fill-slot`)
+
+See [README_fill_slot_direct.md](README_fill_slot_direct.md) for the direct OpenCode flow, sandbox
+boundaries, and the relationship between candidate submission and the authoritative Spire gate.
+
+One command fills **one slot** with verified candidates; two axes select how:
+
+| | `--flow eval` | `--flow direct` |
+|---|---|---|
+| `--agent-backend react` (default) | slot → ephemeral benchmark → `run_multirun(reeval=True)` → every passing candidate through Spire's gate. Today's behaviour (this command was called `fill-db`; candidates default to `--language spirehdl` now). | – (the react agent has no shell for `spire db`) |
+| `--agent-backend opencode` | not implemented yet | **slot-first**: the agent works in a disposable, slot-only DB — `spire db verify` provides feedback and `spire db insert` records proposals. After the sandbox stops, the trusted host promotes only `design.py` + `Proof.lean` through the real Spire gate, which regenerates all derived artifacts. No `./evaluate_design`; default flow for opencode. |
+
+```bash
+python python -m rtlscout.containers fill-slot --slot mmac --model openrouter:z-ai/glm-5.2                       # react, eval
+python python -m rtlscout.containers fill-slot --slot mmac --model openrouter:z-ai/glm-5.2 \
+    --agent-backend opencode --wall-clock-min 20 [--mode orchestrated] \
+    [--source agent:rtl-slot] [--work-root runs/x]                                               # opencode, direct
+```
+
+For Lean slots, `--mode orchestrated` runs the agent, Python elaboration, proof build and
+trusted judge in separate containers. Only the judge can write the real DB. See
+[direct slot filling](README_fill_slot_direct.md#--mode-orchestrated) for the OptiLean image
+and an offline test. The default `single-container` mode shares the caller's filesystem.
+Promotion verdicts are recorded in `<work-root>/slot_run_report.json`.
+
+### Non-agentic tools (scorer)
 
 | Command | What it does |
 |---|---|
-| `python -m rtlscout.containers fill-db --slot <key> --model <provider:model>` | Campaign filler: slot → ephemeral benchmark → `run_multirun(reeval=True)` → every passing candidate through Spire's gate (the slot's own golden is seeded first as the baseline/floor). |
 | `python -m rtlscout.containers db-score [--slot K --design ID --technology asap7 --dry-run]` | Measures per-technology PPA on stored designs and annotates the DB (enables `metric="asap7"` selection); `--design` scopes to one design, `--dry-run` measures without writing. Backs the `design-db-score` skill. |
 
 The decorator's generate-on-miss hook is `rtlscout.design_db_fill.rtlscout_fill`

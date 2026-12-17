@@ -8,7 +8,6 @@ artifact is the ``db-score`` wrapper (baked repo/python paths — the same patte
 backend's ``opencode.json`` next to the primary ``rtl`` agent.
 
 Stdlib-only on purpose: no spire imports, so provisioning can never break a spire-less install.
-Design: ``metadocuments/DESIGN_DB_SKILLS_APPROACH.md``. The subprocess launchers in
 """
 from __future__ import annotations
 
@@ -23,7 +22,10 @@ SKILLS_SRC = Path(__file__).resolve().parent / "skills"
 _REPO_ROOT = paths.workspace_root()
 
 SKILL_NAMES = ("design-db-inspect", "design-db-insert", "design-db-eval",
-               "design-db-dv-prep", "design-db-dispatch", "design-db-score")
+               "design-db-dv-prep", "design-db-dispatch", "design-db-score",
+               "design-db-lean-proof", "design-db-contract-proof", "design-db-lean-spec", "design-db-structured-fold",
+               "design-db-algebraic-rewrite", "design-db-prefix-adder", "design-db-fp-multiplier",
+               "design-db-booth-heap")
 
 
 def provision_design_db_skills(workspace: Path) -> Path:
@@ -65,6 +67,10 @@ When it passes, submit through the gate:
 (your python source is stored with the design automatically). Only admitted designs count.
 Submit several structurally different correct designs if you can — selection keeps the whole
 Pareto set, and a design another agent already admitted simply dedups (no harm).
+
+Lean-gated slot (verification method `lean`): follow the `design-db-lean-proof` skill — get the
+workspace with `spire db verify … --workspace <workdir>/ws`, write the named `D<hash>_Proof.lean`,
+`lake build`, then `spire db insert … --proof <workdir>/ws/D<hash>_Proof.lean`.
 
 Rules: work only inside your assigned workdir (create it). Slot files are read-only; never
 write into the DB directory by hand — `spire db insert` is the only write path and it verifies
@@ -123,7 +129,18 @@ subcircuits worth optimizing separately, load the `design-db-*` skills: `design-
 (slots, designs, Pareto — also how to judge results), `design-db-dispatch` (delegate one slot to
 the `rtl-subcircuit` subagent via the task tool), `design-db-dv-prep` (unverified sequential
 slots), `design-db-insert` / `design-db-eval` (submit / check candidates yourself, spire-first),
-`design-db-score` (technology PPA, on demand). Typical loop: inspect → (dv-prep if needed) →
+`design-db-score` (technology PPA, on demand), `design-db-lean-proof` / `design-db-lean-spec`
+(Lean-gated slots: every insert carries a kernel-checked proof; layers make proofs easier),
+`design-db-contract-proof` (contract slots: the statement is the task from `Spec.lean`, not equality with the golden;
+reuse `GoldenCircuitProof`, transfer it for a design with the golden's schedule),
+`design-db-structured-fold` (author a fold-shaped design so its Lean model keeps the fold; prove one step,
+lift it — no whole-design SAT), `design-db-algebraic-rewrite` (Karatsuba/Toom-Cook/shared-product rewrites:
+unfold the circuit to Nat, prove the identity once, `omega`), `design-db-prefix-adder` (carry chains and
+Kogge-Stone-style prefix trees as `Scan`/`Fold`; carries by unrolling or re-association, `omega`),
+`design-db-fp-multiplier` (floating-point multipliers: an executable IEEE spec as a layer, `bv_decide` from the
+circuit to a datapath view with the product generalised, one `Nat` lemma per stage), `design-db-booth-heap`
+(radix-4 Booth rows for the fold recipe: half the rows of a signed product, same one-step proof). Typical
+loop: inspect → (dv-prep if needed) →
 dispatch per slot → inspect again to see what changed → for spire designs re-run
 `./evaluate_design` (it fires the `@from_design_db` decorators, so the score reflects the new
 selections) — after each fill, not just at the end. **Delegate slot implementation via

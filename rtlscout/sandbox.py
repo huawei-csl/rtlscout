@@ -1,10 +1,9 @@
 """The ``Sandbox`` seam (handover doc §3.1, §5.1b): *where* work runs.
 
-Two roles share this abstraction:
+Two sandbox configurations share this abstraction:
   - **Agent role** — runs the backend (for OpenCode, a shell). One per run.
-  - **Judge role** — runs ``evaluate()`` on the extracted design + the benchmark's own
-    inputs. One per scored candidate. Needed even on the trusted side because
-    ``evaluate()`` *executes* the agent-authored ``.py``.
+  - **Judge** — runs evaluation offline. For Lean promotion the host also uses
+    this configuration for separate elaborator and builder containers.
 
 Two implementations, selected by ``--mode``:
   - ``LocalSandbox`` (this module) — run the work in the current process/container
@@ -20,6 +19,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import re
 import signal
 import subprocess
 import time
@@ -43,6 +43,9 @@ class SandboxSpec:
     env: Optional[dict] = None                       # extra env (e.g. provider key) for command runs
     mounts_rw: Sequence[Path] = field(default_factory=tuple)  # extra writable identity mounts
     #   (container mode only; e.g. a shared $SPIREHDL_DB_PATH design DB — LocalSandbox ignores)
+    read_only_work_root: bool = False                # expose only workdir, read-only
+    stdout_file: Optional[Path] = None                # stream large proof exports directly to disk
+    container_role: Optional[str] = None              # override the name and label only
 
 
 @dataclass
@@ -106,20 +109,24 @@ class LocalSandbox:
                 pass                             # group already gone
 
         try:
-            out, err = proc.communicate(timeout=timeout)
-            return CommandResult(proc.returncode, out, err, timed_out=False)
-        except subprocess.TimeoutExpired:
-            # Graceful first: SIGTERM to the WHOLE group lets opencode flush its session store
-            # and takes its descendants with it, then SIGKILL whatever lingers. Output produced
-            # up to the end is still collected.
-            _signal_group(signal.SIGTERM)
             try:
-                out, err = proc.communicate(timeout=self.TERM_GRACE_S)
+                out, err = proc.communicate(timeout=timeout)
+                return CommandResult(proc.returncode, out, err, timed_out=False)
             except subprocess.TimeoutExpired:
-                _signal_group(signal.SIGKILL)
-                out, err = proc.communicate()
-            return CommandResult(returncode=124, stdout=out or "", stderr=err or "",
-                                 timed_out=True)
+                _signal_group(signal.SIGTERM)
+                try:
+                    out, err = proc.communicate(timeout=self.TERM_GRACE_S)
+                except subprocess.TimeoutExpired:
+                    _signal_group(signal.SIGKILL)
+                    out, err = proc.communicate()
+                return CommandResult(124, out or "", err or "", timed_out=True)
+        finally:
+            # Also covers normal exit and KeyboardInterrupt: no detached tool may outlive us.
+            _signal_group(signal.SIGKILL)
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 # --- Crash-safety registry (handover §5.5 layer 1): stop exactly the containers we
@@ -172,7 +179,8 @@ class ContainerSandbox:
     def __init__(self, role: str, session_id: str, work_root: Path, host_repo: Path,
                  run_index: int = 0, image: str = "rtlscout-opencode:latest",
                  network: str = "none", cpus: Optional[float] = None,
-                 memory: Optional[str] = None, stop_timeout: int = 120):
+                 memory: Optional[str] = None, stop_timeout: int = 120,
+                 bootstrap: Optional[Path] = None):
         self.role = role
         self.session_id = session_id
         self.work_root = Path(work_root).resolve()
@@ -183,13 +191,19 @@ class ContainerSandbox:
         self.cpus = cpus
         self.memory = memory
         self.stop_timeout = stop_timeout
+        #: optional bootstrap script (a path valid inside the container, i.e. on a mount) that
+        #: prepares the environment — PYTHONPATH to the repo-pinned spire, tool PATHs — and
+        #: exec-s the command (see .devcontainer/entrypoint_agent.sh). Runs as the host uid
+        #: like everything else. None = run the command directly (used by the eval flow).
+        self.bootstrap = Path(bootstrap).resolve() if bootstrap else None
         self.name = "container"
         self._seq = 0
         _install_crash_handlers()
 
-    def _container_name(self) -> str:
+    def _container_name(self, role: str) -> str:
         self._seq += 1
-        return f"rtlscout-{self.role}-{self.session_id[:8]}-{self.run_index:03d}-{self._seq:02d}"
+        tag = re.sub(r"[^A-Za-z0-9_.-]", "-", self.session_id)[:40]   # whole id: concurrent runs must not collide
+        return f"rtlscout-{role}-{tag}-{self.run_index:03d}-{self._seq:02d}"
 
     def run_callable(self, fn: Callable[[], Any], spec: SandboxSpec) -> Any:
         raise NotImplementedError(
@@ -197,11 +211,12 @@ class ContainerSandbox:
             "reeval uses `python -m rtlscout.reeval` inside the judge container.")
 
     def run_command(self, argv: List[str], spec: SandboxSpec) -> CommandResult:
-        name = self._container_name()
+        role = spec.container_role or self.role
+        name = self._container_name(role)
         labels = [
             "--label", "rtlscout.managed=true",
             "--label", f"rtlscout.session={self.session_id}",
-            "--label", f"rtlscout.role={self.role}",
+            "--label", f"rtlscout.role={role}",
             "--label", f"rtlscout.run={self.run_index}",
             "--label", f"rtlscout.started={int(time.time())}",
         ]
@@ -212,20 +227,33 @@ class ContainerSandbox:
             "--network", self.network,
             "--stop-timeout", str(self.stop_timeout),
             # identity mounts: host path == container path (no translation needed)
-            "-v", f"{self.work_root}:{self.work_root}",
-            "-v", f"{self.host_repo}:{self.host_repo}:ro",
+            "-v", (f"{spec.workdir}:{spec.workdir}:ro" if spec.read_only_work_root
+                   else f"{self.work_root}:{self.work_root}"),
             "-w", str(Path(spec.workdir).resolve()),
         ]
+        # Slot runs need the packages and launcher, never the checkout's .env,
+        # prior runs, private research files or real DB.
+        if self.bootstrap:
+            for path in (self.bootstrap, self.host_repo / "rtlscout", self.host_repo / "deps/spire-hdl/src"):
+                docker += ["-v", f"{path}:{path}:ro"]
+        else:
+            docker += ["-v", f"{self.host_repo}:{self.host_repo}:ro"]
         for extra in spec.mounts_rw:            # e.g. a shared design DB — writable identity mount
             p = Path(extra).resolve()
             docker += ["-v", f"{p}:{p}"]
+        for extra in spec.mounts_ro:
+            p = Path(extra).resolve()
+            docker += ["-v", f"{p}:{p}:ro"]
         if self.cpus:
             docker += ["--cpus", str(self.cpus)]
         if self.memory:
             docker += ["--memory", str(self.memory)]
         for k, v in (spec.env or {}).items():
             docker += ["-e", f"{k}={v}"]
-        docker += [self.image, *argv]
+        if self.bootstrap is not None:
+            docker += [self.image, "bash", str(self.bootstrap), *argv]
+        else:
+            docker += [self.image, *argv]
 
         timeout = None
         if spec.limits is not None and spec.limits.wall_clock_s:
@@ -233,8 +261,12 @@ class ContainerSandbox:
 
         _ACTIVE_CONTAINERS.add(name)
         try:
-            proc = subprocess.run(docker, capture_output=True, text=True, timeout=timeout)
-            return CommandResult(proc.returncode, proc.stdout, proc.stderr, timed_out=False)
+            if spec.stdout_file:
+                with spec.stdout_file.open("xb") as stream:
+                    proc = subprocess.run(docker, stdout=stream, stderr=subprocess.PIPE, text=True, timeout=timeout)
+            else:
+                proc = subprocess.run(docker, capture_output=True, text=True, timeout=timeout)
+            return CommandResult(proc.returncode, proc.stdout or "", proc.stderr, timed_out=False)
         except subprocess.TimeoutExpired as e:
             # graceful stop (SIGTERM + grace) so in-container state flushes, then force-remove
             subprocess.run(["docker", "stop", "-t", "10", name], capture_output=True, text=True)
@@ -252,28 +284,37 @@ class ContainerSandbox:
 # --- Deployment-mode factories: map --mode to the Sandbox impl for each role ----------------
 
 _REPO_ROOT = paths.workspace_root()
-_AGENT_IMAGE = "rtlscout-opencode:latest"
+
+
+def _agent_image() -> str:
+    return os.environ.get("RTLSCOUT_AGENT_IMAGE", "rtlscout-opencode:latest")
 
 
 def make_judge_sandbox(mode: str, *, session_id: str = "", work_root: Optional[Path] = None,
-                       run_index: int = 0) -> Sandbox:
-    """Build the judge-role Sandbox for the deployment mode (handover §3.1)."""
+                       run_index: int = 0, bootstrap: Optional[Path] = None, cpus: float = 4,
+                       memory: str = "8g") -> Sandbox:
+    """Build the judge-role Sandbox for the deployment mode (handover §3.1). The judge re-runs the gate the
+    agent passed, so it needs the agent's envelope: a Lean build that fits 16 GB can be OOM-killed at 8 GB."""
     if mode == "single-container":
         return LocalSandbox()
     if mode == "orchestrated":
         return ContainerSandbox(role="judge", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="none", cpus=4, memory="8g")
+                                image=_agent_image(), network="none", cpus=cpus, memory=memory,
+                                bootstrap=bootstrap)
     raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")
 
 
-def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path,
-                       run_index: int) -> Optional[Sandbox]:
+def make_agent_sandbox(mode: str, *, session_id: str, work_root: Path, run_index: int,
+                       bootstrap: Optional[Path] = None, cpus: float = 4, memory: str = "8g") -> Optional[Sandbox]:
     """Build the agent-role Sandbox, or None in single-container mode (the backend then
     uses an in-process LocalSandbox). Orchestrated agents need egress to the model
     provider, so they use the default bridge network (judge stays network=none)."""
     if mode == "orchestrated":
         return ContainerSandbox(role="agent", session_id=session_id, work_root=work_root,
                                 host_repo=_REPO_ROOT, run_index=run_index,
-                                image=_AGENT_IMAGE, network="bridge", cpus=4, memory="8g")
-    return None
+                                image=_agent_image(), network="bridge", cpus=cpus, memory=memory,
+                                bootstrap=bootstrap)
+    if mode == "single-container":
+        return None
+    raise ValueError(f"Unknown mode: {mode!r}. Use 'single-container' or 'orchestrated'.")

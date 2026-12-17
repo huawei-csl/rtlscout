@@ -35,8 +35,20 @@ class Benchmark:
     golden_reference_language: str = "spirehdl" ## A .v/.sv used directly, or a .py compiled to Verilog
 
 
+# The task text: description.txt, or description.md when there is no .txt.
+DESCRIPTION_FILES = ("description.txt", "description.md")
+
+
+def description_file(benchmark_root: Path) -> Optional[Path]:
+    """The benchmark's description file (the first of DESCRIPTION_FILES present), or None."""
+    return next((benchmark_root / n for n in DESCRIPTION_FILES if (benchmark_root / n).exists()), None)
+
+
 def load_benchmark(benchmark_root: Path) -> Benchmark:
-    description = (benchmark_root / "description.txt").read_text().strip()
+    desc_file = description_file(benchmark_root)
+    if desc_file is None:
+        raise FileNotFoundError(f"{benchmark_root}: no {' or '.join(DESCRIPTION_FILES)}")
+    description = desc_file.read_text().strip()
     testbench = benchmark_root / "tb.sv"
     metadata = json.loads((benchmark_root / "metadata.json").read_text())
     context_dir = benchmark_root / "context"
@@ -59,7 +71,7 @@ def discover_benchmarks(benchmarks_root: RootsLike) -> List[Path]:
 
     ``benchmarks_root`` may be a single root or a sequence of roots; the roots
     are scanned in order and the result is sorted per root. A directory is a
-    benchmark if it contains description.txt, metadata.json, and tb.sv.
+    benchmark if it contains description.txt (or description.md), metadata.json, and tb.sv.
     Supports nested grouping (e.g. ``benchmarks/fp/fpmul_f16/``).
 
     Paths whose path-segments start with ``_`` are skipped — convention for
@@ -73,7 +85,7 @@ def discover_benchmarks(benchmarks_root: RootsLike) -> List[Path]:
 
         found.extend(sorted(
             p.parent for p in root.rglob("metadata.json")
-            if (p.parent / "description.txt").exists()
+            if description_file(p.parent) is not None
             and (p.parent / "tb.sv").exists()
             and not _has_underscore_segment(p.parent)
         ))

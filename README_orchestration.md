@@ -18,6 +18,7 @@ sandboxed campaigns.
 | `--reeval` | flag | off | force the authoritative re-score on the **react** path too (always on for opencode) |
 | `--wall-clock-min` | minutes | `10` | hard per-run budget for the **opencode** agent (`0` = no limit) |
 | `--design-db-skills` | flag | off | **opencode** only: add the design-DB skills layer (skills + subagents + DB handover) — [main README](README.md#skill-based-flow---agent-backend-opencode---design-db-skills) |
+| `python -m rtlscout.containers fill-slot --agent-backend opencode --flow direct` | command | – | slot-first OpenCode run on one design-DB slot (no benchmark, no `./evaluate_design`); admitted designs re-audited against the frozen oracle — [main README](README.md#filling-a-slot-python--m-rtlscoutcontainers-fill-slot) |
 | `--design-db-path` | path | auto | design-DB root when the layer is on (multirun defaults to a shared `<runs-root>/design_db` campaign DB; identity-mounted rw into orchestrated agent containers) |
 
 ```bash
@@ -101,6 +102,23 @@ flowchart LR
     H2 -->|"docker run --rm"| JC2["judge container N"]
   end
 ```
+
+---
+
+## Orchestrated direct slot flow (`fill-slot --mode orchestrated`)
+
+In an orchestrated Lean run the host starts four container roles from the
+same image. The Agent works in a disposable database. The Elaborator runs
+submitted Python and returns Spire IR as JSON. The Builder compiles and exports
+the submitted Lean proof. The Judge checks it against the frozen contract,
+measures the design and writes accepted entries to the real database.
+Only the Agent has network access.
+
+The agent uses basic proof checking by default. Use `--agent-proof-check strict`
+to change its provisional check. Promotion follows the target slot's policy.
+The OptiLean image includes Lean and OpenCode. The host needs Docker, RTLScout
+and Spire. See the [container roles and setup](README_fill_slot_direct.md#container-architecture)
+for mount details, optional development overrides and an offline test.
 
 ---
 

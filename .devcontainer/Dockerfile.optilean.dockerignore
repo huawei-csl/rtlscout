@@ -1,0 +1,13 @@
+**
+!pyproject.toml
+!LICENSE
+!README.md
+!rtlscout/**
+!deps/spire-hdl/pyproject.toml
+!deps/spire-hdl/requirements.txt
+!deps/spire-hdl/LICENSE
+!deps/spire-hdl/README.md
+!deps/spire-hdl/src/**
+**/__pycache__
+**/*.pyc
+**/.spire_cache

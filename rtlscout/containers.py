@@ -16,6 +16,7 @@ import argparse
 import json
 import subprocess
 import sys
+from pathlib import Path
 from typing import Dict, List, Optional
 
 LABEL_MANAGED = "rtlscout.managed"
@@ -106,7 +107,7 @@ def main(argv=None) -> int:
     is by the rtlscout.managed label (which the devcontainer doesn't carry), and cleanup additionally refuses
     anything with a devcontainer.local_folder label.
     """
-    parser = argparse.ArgumentParser(prog="rtlscout", description="rtlscout container management")
+    parser = argparse.ArgumentParser(prog="rtlscout", description="rtlscout: containers, design-DB filling and scoring")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("cleanup", help="stop + remove managed containers (label-scoped)")
@@ -115,18 +116,44 @@ def main(argv=None) -> int:
 
     sub.add_parser("list", help="list this framework's managed containers")
 
-    f = sub.add_parser("fill-db", help="fill a design-DB slot via an RTLScout campaign "
-                                       "(seeds the original as baseline, admits via Spire's gate)")
-    f.add_argument("--slot", required=True, help="spec_key (or unique prefix) of the slot")
+    f = sub.add_parser("fill-slot",
+                       help="fill one design-DB slot with verified candidates: an RTLScout agent proposes, "
+                            "Spire's gate admits (the golden is the seeded baseline)")
+    f.add_argument("--slot", required=True, help="spec_key (or unique prefix) or manifest name of the slot")
     f.add_argument("--model", required=True, help="provider:model, e.g. openrouter:z-ai/glm-5.2")
     f.add_argument("--db", default=None, help="design-DB root (default: resolve)")
-    f.add_argument("--objective", default="area")
-    f.add_argument("--cost-metric", default=None, help="override the campaign cost metric")
-    f.add_argument("--runs", type=int, default=1)
-    f.add_argument("--max-steps", type=int, default=12)
-    f.add_argument("--language", default="verilog")
-    f.add_argument("--module-name", default=None)
-    f.add_argument("--keep-runs", action="store_true", help="keep the campaign artifacts")
+    f.add_argument("--agent-backend", choices=("react", "opencode"), default="react",
+                   help="which agent runs (react: in-process loop, no shell; opencode: external agent with a shell)")
+    f.add_argument("--flow", choices=("eval", "direct"), default=None,
+                   help="how the slot is framed: eval = ephemeral benchmark scored by ./evaluate_design "
+                        "(default for react); direct = the agent works on the slot itself with spire db "
+                        "verify/insert in a disposable DB, then trusted promotion (opencode default)")
+    f.add_argument("--objective", default="area", help="[eval] selection objective driving the campaign")
+    f.add_argument("--cost-metric", default=None, help="[eval] override the campaign cost metric")
+    f.add_argument("--runs", type=int, default=1, help="[eval] campaign runs")
+    f.add_argument("--max-steps", type=int, default=12, help="[eval, react] ReAct step cap")
+    f.add_argument("--language", default="spirehdl", choices=("verilog", "spirehdl", "amaranth"),
+                   help="[eval] language the campaign agent writes candidates in (spirehdl stores source with the design)")
+    f.add_argument("--module-name", default=None, help="[eval] top module name")
+    f.add_argument("--keep-runs", action="store_true", help="[eval] keep the campaign artifacts")
+    f.add_argument("--wall-clock-min", type=float, default=10.0, help="[opencode] per-run budget in minutes")
+    f.add_argument("--source", default="agent:rtl-slot", help="[direct] provenance tag the agent must insert with")
+    f.add_argument("--work-root", default=None, help="[direct] run directory (default: runs/slot_<key>_<time>)")
+    f.add_argument("--opencode", default="opencode", help="[direct] opencode executable")
+    f.add_argument("--mode", choices=("single-container", "orchestrated"), default="single-container",
+                   help="[direct] run locally or in a fresh Docker container")
+    f.add_argument("--agent-proof-check", choices=("basic", "strict"), default="basic",
+                   help="[direct] Lean verification in the disposable DB only (default basic). "
+                        "Promotion always uses the target slot's policy.")
+    f.add_argument("--agent-cpus", type=float, default=None,
+                   help="[direct, orchestrated] Docker CPU quota of the agent and judge containers (default 4); "
+                        "told to the agent")
+    f.add_argument("--agent-memory", default=None,
+                   help="[direct, orchestrated] Docker memory limit of the agent and judge containers, e.g. 16g "
+                        "(default 8g)")
+    f.add_argument("--reference-db", default=None, metavar="DB", action="append",
+                   help="[direct, contract slots] another run's Design DB with the same slot, copied into the "
+                        "workspace as reference/<run>/db and named in AGENTS.md; repeat for several")
 
     s = sub.add_parser("db-score", help="measure per-technology PPA on stored designs and "
                                         "annotate the DB (or --dry-run to just print numbers)")
@@ -144,25 +171,35 @@ def main(argv=None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.cmd == "fill-db":
+    if args.cmd == "fill-slot":
         from spire.design_db import DesignDB, DesignDBError
         from rtlscout.design_db_fill import fill_slot
+        flow = args.flow or ("direct" if args.agent_backend == "opencode" else "eval")
         try:
+            if args.agent_backend == "react" and flow == "direct":
+                raise DesignDBError("--flow direct needs --agent-backend opencode (the react agent has no shell for spire db)")
+            if args.agent_backend == "opencode" and flow == "eval":
+                raise DesignDBError("--agent-backend opencode --flow eval is not implemented yet; use --flow direct")
             d = DesignDB.open(args.db, create=False)
-            hits = [p.name for p in d.v1.iterdir()
-                    if p.is_dir() and p.name.startswith(args.slot)] if d.v1.is_dir() else []
-            key = args.slot if (d.v1 / args.slot).is_dir() else (hits[0] if len(hits) == 1 else None)
+            manifest = d.read_json(d.manifest_path, {"slots": {}}).get("slots", {})
+            key = manifest.get(args.slot, {}).get("spec_key")
+            if key is None:
+                hits = [p.name for p in d.v1.iterdir() if p.is_dir() and p.name.startswith(args.slot)] if d.v1.is_dir() else []
+                key = args.slot if (d.v1 / args.slot).is_dir() else (hits[0] if len(hits) == 1 else None)
             if key is None:
                 raise DesignDBError(f"unknown or ambiguous slot {args.slot!r}")
-            report = fill_slot(key, model=args.model, db=args.db, objective=args.objective,
-                               cost_metric=args.cost_metric, module_name=args.module_name,
-                               total_runs=args.runs, max_steps=args.max_steps,
-                               language=args.language, keep_runs=args.keep_runs)
+            report = fill_slot(key, model=args.model, db=args.db, backend=args.agent_backend, flow=flow,
+                               objective=args.objective, cost_metric=args.cost_metric, module_name=args.module_name,
+                               total_runs=args.runs, max_steps=args.max_steps, language=args.language,
+                               keep_runs=args.keep_runs, wall_clock_min=args.wall_clock_min, source=args.source,
+                               work_root=Path(args.work_root) if args.work_root else None, opencode_bin=args.opencode,
+                               mode=args.mode, agent_cpus=args.agent_cpus, agent_memory=args.agent_memory,
+                               reference_db=args.reference_db, agent_proof_check=args.agent_proof_check)
         except DesignDBError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
         print(json.dumps(report.to_dict(), indent=2))
-        return 0 if (report.admitted or report.deduped or report.seeded) else 1
+        return 0 if report.ok else 1
 
     if args.cmd == "db-score":
         from rtlscout.design_db_score import score_designs

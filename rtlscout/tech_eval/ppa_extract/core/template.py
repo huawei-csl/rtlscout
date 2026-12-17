@@ -302,11 +302,22 @@ set_power_activity -input -activity 0.5
 report_power
 """
 
+def get_keep_registers_cmds(keep_registers: bool, top_module_name: str) -> str:
+    if not keep_registers:
+        return "# keep_registers disabled"
+    # Spire's own passes (its AIG and transistor flows run the same ones), so a Design DB slot with
+    # `keep_registers` counts the same registers in every measurement. `hierarchy` first: the attribute must land
+    # on the modules `synth` works on, not on ones it derives again.
+    from spire.helpers import KEEP_REGISTERS_PASSES
+    return "\n".join([f"hierarchy -check -top {top_module_name}", *KEEP_REGISTERS_PASSES])
+
 yosys_script_template = """
 design -reset
 # Legacy single-file read command (reference):
 # read -sv <rtl_path>
 {read_verilog_cmds}
+# Optional: keep every register as written, so `synth` merges no duplicated one (get_keep_registers_cmds).
+{keep_registers_cmds}
 # -flatten: flatten EARLY (inside synth, before the generic optimization passes),
 # so both yosys's structural optimization and abc's timing-driven mapping see
 # whole cross-module paths. Hierarchical designs otherwise pay a large artificial
