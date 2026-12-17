@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence
 
 from spire.design_db import DesignDB, DesignDBError, add_lean_module, insert_design
+from spire.design_db.insert import staged_python_source
 from spire.design_db.verify import VerificationError, current_record, read_verification
 from spire.design_db.verify_sim import _top_module_name
 
@@ -833,39 +834,6 @@ def _copy_slot_db(real: DesignDB, spec_key: str, root: Path, *, agent_proof_chec
     return shadow
 
 
-def _stage_candidate_source(entry: Path, tmp: Path) -> tuple:
-    """Copy the candidate's source for the target gate: ``design.py`` plus its vendored import
-    closure (``entry/source/``, stored by insert at the modules' entry-relative locations, so this
-    is a verbatim copy — the loader puts the design's directory on ``sys.path`` and sibling imports
-    resolve as they did at submission). Returns ``(staged design.py, staged top-level names)``; the
-    staged entry and an empty set when there is no closure. Guards: closure paths must stay
-    inside ``entry/source``, and no staged top-level module may shadow an installed or stdlib
-    module (`spire.design_db.insert.shadows_installed_module`, the check insert itself makes)."""
-    from spire.design_db.insert import shadows_installed_module
-    design = entry / "design.py"
-    src_root = (entry / "source").resolve()
-    prov = json.loads((entry / "provenance.json").read_text()) if (entry / "provenance.json").is_file() else {}
-    rels = [r for r in (prov.get("python_source") or {}).get("local_modules", [])
-            if (src_root / r).is_file()]
-    staged = tmp / "design"
-    staged.mkdir(parents=True)
-    names = set()
-    for r in rels:
-        rp = Path(r)
-        if rp.is_absolute() or ".." in rp.parts or not (src_root / rp).resolve().is_relative_to(src_root):
-            raise DesignDBError(f"candidate helper module escapes its source store: {r!r}")
-        top = rp.parts[0]
-        name = top[:-3] if top.endswith(".py") else top
-        if shadows_installed_module(name):
-            raise DesignDBError(f"candidate helper module {name!r} shadows an installed module")
-        names.add(name)
-        dest = staged / rp
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes((src_root / r).read_bytes())
-    (staged / "design.py").write_bytes(design.read_bytes())
-    return staged / "design.py", names
-
-
 @dataclass
 class JudgeContext:
     """A containerized promotion judge: the sandbox plus what its containers need — env for the
@@ -959,21 +927,14 @@ def submit_candidate(spec_key: str, design_id: str, *, source_db: DesignDB,
                                  target_db=target_db, provenance=provenance)
         return insert_design(spec_key, design, source=provenance, db=target_db.root,
                              proof=proof)
-    with tempfile.TemporaryDirectory(prefix="promote_",
-                                     dir=str(judge.stage_root) if judge else None) as td:
-        staged, names = _stage_candidate_source(entry, Path(td))
+    with (tempfile.TemporaryDirectory(prefix="promote_", dir=judge.stage_root if judge else None) as td,
+          staged_python_source(entry, Path(td)) as staged):
         if judge is not None:
             if method in ("lean", "lean-sat"):
                 return _judge_lean(judge, spec_key, staged, proof, target_db=target_db, provenance=provenance)
             return _judge_insert(judge, spec_key, staged, proof,
                                  target_db=target_db, provenance=provenance)
-        try:
-            return insert_design(spec_key, staged, source=provenance, db=target_db.root,
-                                 proof=proof)
-        finally:
-            for n in names:                  # a later candidate's same-named helper must reimport,
-                sys.modules.pop(n, None)     # not silently reuse this one from the module cache
-
+        return insert_design(spec_key, staged, source=provenance, db=target_db.root, proof=proof)
 
 
 def submit_new_modules(spec_key: str, *, source_db: DesignDB, target_db: DesignDB, provenance: str,
