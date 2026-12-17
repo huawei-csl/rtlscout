@@ -284,7 +284,7 @@ def evaluate_correctness(workdir: Path, design_file: Optional[Path] = None) -> C
         checks = parse_testbench_checks(sim_result.stdout, sim_result.stderr)
     total = len(checks)
     passed_checks = sum(1 for c in checks if c.get("passed"))
-    all_passed = sim_result.ok and lint_result.ok
+    all_passed = sim_result.ok and lint_result.ok and passed_checks == total
     sim_stats = parse_sim_stats(sim_result.stdout, sim_result.stderr)
 
     return CorrectnessResult(

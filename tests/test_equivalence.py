@@ -219,3 +219,23 @@ def test_evaluate_default_no_reference(tmp_path):
     )
     assert result.cec is None
     assert result.passed == result.correctness.passed
+
+
+@requires_verilator
+@requires_yosys
+def test_evaluate_rejects_failed_checks_with_zero_exit(tmp_path):
+    """The testbench reports a mismatch but exits normally, with no CEC to catch it."""
+    from rtlscout.evaluation import evaluate
+
+    workdir = _make_workspace(tmp_path)
+    (workdir / "design.sv").write_text(ADDER_MINUS)
+    tb = workdir / "tb.sv"
+    tb.write_text(tb.read_text().replace('$fatal(1, "FAIL");', '$display("FAIL"); else'))
+
+    result = evaluate(workdir=workdir, design_top_module="adder", design_file="design.sv")
+
+    assert result.correctness.lint_ok and result.correctness.sim_ok
+    assert result.correctness.sim_returncode == 0
+    assert result.pass_rate == 1 / 3
+    assert not result.correctness.passed
+    assert not result.passed
