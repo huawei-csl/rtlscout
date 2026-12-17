@@ -1,0 +1,47 @@
+name: pytest (Lean)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest-lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RTLSCOUT_AGENT_IMAGE: ghcr.io/huawei-csl/rtlscout:optilean-v1
+      RTLSCOUT_TEST_DOCKER: "1"
+      LEAN_NUM_THREADS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install the checkout and the host proof sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap yosys verilator
+          pip install -e deps/spire-hdl -e ".[test]"
+
+      - name: Use the image's Lean toolchain for host-side slot setup and direct tests
+        run: |
+          docker pull "$RTLSCOUT_AGENT_IMAGE"
+          mkdir "$RUNNER_TEMP/lean"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$RUNNER_TEMP/lean:/lean" "$RTLSCOUT_AGENT_IMAGE" \
+            sh -c 'cp -R "$(lean --print-prefix)"/. /lean/'
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+
+      - name: Test direct and Docker-isolated Lean promotion
+        run: |
+          lake --version
+          pytest -v tests/test_design_db_slot_run.py
