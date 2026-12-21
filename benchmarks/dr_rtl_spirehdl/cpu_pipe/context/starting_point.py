@@ -501,7 +501,7 @@ class Dcpu16Cpu(Component):
 # `rst` is used as a plain data input (manual synchronous reset), but the new Spire API
 # reserves the port name `rst` for its framework reset — so declare it as `rst_i` and rename
 # the emitted port back to `rst` (the name the testbench binds to).
-_net = Dcpu16Cpu().to_netlist("dcpu16_cpu", with_clock=True, with_reset=False)
+_net = Dcpu16Cpu().to_ir("dcpu16_cpu", with_clock=True, with_reset=False)
 for _p in _net._ports:
     if _p.name == "rst_i":
         _p.name = "rst"

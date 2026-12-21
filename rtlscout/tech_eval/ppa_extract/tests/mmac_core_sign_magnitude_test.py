@@ -147,7 +147,7 @@ def test_mmac_core_sign_magnitude_vector_simulation() -> None:
 
 
     comp = MatmulAccumulateComponent(core_cfg, signed_io_type=False)
-    module = comp.to_netlist()
+    ir = comp.to_ir()
 
     vectors = _build_vectors_encoding(comp, encoding=encoding, num_vectors=50, sigma=sigma)
 
@@ -157,9 +157,9 @@ def test_mmac_core_sign_magnitude_vector_simulation() -> None:
     target_delay = 1200  # in ps
 
     sim_result = run_component_with_vectors(
-        module.to_component(),
+        comp,
         vectors,
-        module_name=module.name,
+        module_name=ir.name,
         decoder=None,
         tb_from_data=True,
         worker_path=worker_path,

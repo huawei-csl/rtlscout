@@ -710,7 +710,7 @@ class Top(Component):
 # `rst` is an active-low reset consumed as plain data (`~rst`), but the new Spire API reserves the
 # port name `rst` for its (active-high) framework reset — so declare it as `rst_i` and rename the
 # emitted port back to `rst` (the name the testbench binds to).
-_net = Top().to_netlist("top", with_clock=True, with_reset=False)
+_net = Top().to_ir("top", with_clock=True, with_reset=False)
 for _p in _net._ports:
     if _p.name == "rst_i":
         _p.name = "rst"

@@ -23,7 +23,7 @@ os.chdir(tmpdir)
 spec = importlib.util.spec_from_file_location("dp_design", START)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-m = mod.Datapath().to_netlist("datapath", with_clock=True)
+m = mod.Datapath().to_ir("datapath", with_clock=True)
 
 from spire import Simulator
 sim = Simulator(m)

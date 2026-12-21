@@ -19,7 +19,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from spire.aggregate.aggregate_record import AggregateRecord
+from spire.composite.record import CompositeRecord
 from spire.arithmetic.int_arithmetic_config import (
     ArithmeticAutoConfig,
     replace_arithmetic_ops,
@@ -67,7 +67,7 @@ class Mul(Component):
 
 
 @dataclass
-class SquarerIO(AggregateRecord):
+class SquarerIO(CompositeRecord):
     a: Signal
     y: Signal
 
@@ -113,7 +113,7 @@ def _build_optimised_module(factory: Callable[[], Component], objective: str, mo
     comp = factory()
     if objective != "none":
         replace_arithmetic_ops(comp, ArithmeticAutoConfig(objective=objective))
-    return comp, comp.to_netlist(module_name, with_clock=True)
+    return comp, comp.to_ir(module_name, with_clock=True)
 
 
 def _prepare_design(

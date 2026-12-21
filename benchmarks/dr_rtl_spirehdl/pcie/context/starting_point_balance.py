@@ -708,7 +708,7 @@ class Top(Component):
 
 # `rst` is active-low reset consumed as plain data; the new Spire API reserves `rst` for its
 # framework reset, so declare it `rst_i` and rename the emitted port back to `rst`.
-_net = Top().to_netlist("top", with_clock=True, with_reset=False)
+_net = Top().to_ir("top", with_clock=True, with_reset=False)
 for _p in _net._ports:
     if _p.name == "rst_i":
         _p.name = "rst"

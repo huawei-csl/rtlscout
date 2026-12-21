@@ -25,6 +25,25 @@ def test_descriptions_cite_context_files_by_bare_name():
     assert not offenders, "descriptions citing context/<file> (workspace is flat):\n" + "\n".join(offenders)
 
 
+def test_generated_spire_starting_point_reproduces_reference(tmp_path, monkeypatch):
+    import runpy
+    import sys
+    from rtlscout import add_benchmark
+
+    monkeypatch.setattr(sys, "argv", [
+        "add_benchmark", "adder", "--n-bits", "4", "--num-vectors", "8",
+        "--name", "adder", "--benchmarks-dir", str(tmp_path),
+    ])
+    add_benchmark.main()
+    bench = tmp_path / "adder"
+    context = bench / "context"
+    assert (context / "int_arithmetic_config.py").is_file()
+    reference, = bench.glob("*.v")
+    monkeypatch.chdir(context)
+    runpy.run_path("starting_point.py")
+    assert Path("design.v").read_bytes() == reference.read_bytes()
+
+
 def test_provisioning_copies_context_flat(tmp_path):
     """Pin the layout the descriptions rely on."""
     from rtlscout.benchmarks import load_benchmark

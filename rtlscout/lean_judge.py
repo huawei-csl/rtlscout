@@ -112,8 +112,8 @@ def admit(db: str, slot: str, source: str, module: str = ""):
         return
     entry = Path("design/design.py").resolve()
     helpers = {str(p.relative_to(entry.parent)): p for p in entry.parent.rglob("*.py") if p != entry}
-    net, constants = decode(Path("graph.json").read_text())
-    design = Elaboration(net, constants, entry, helpers, sandbox="docker")
+    ir, constants = decode(Path("graph.json").read_text())
+    design = Elaboration(ir, constants, entry, helpers, sandbox="docker")
     proof = Path("Proof.lean")
     # Reserve stdout for the admission result, including when a metric logs progress.
     with redirect_stdout(sys.stderr):

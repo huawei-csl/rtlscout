@@ -1,11 +1,11 @@
 """Worked example: a 4×4 unsigned multiplier as a compressor tree — a `Fold` of 3:2 compressions over an
-`IRComposite` bit-heap. `build()` returns the Netlist (the design-DB `design.py` convention).
+`IRComposite` bit-heap. `build()` returns the SpireIR (the design-DB `design.py` convention).
 
 One `step` yields both the hardware (unrolled at `Fold` construction) and the Lean model `stepAt0` (traced).
 The proof is `Mul4Proof.lean` next to this file — written by hand, on top of the `BitHeap` skill module.
 """
 from spire.expr import UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.design_db.lean.structured import Fold, IRComposite, append, apply_at, cons, head, tail
 
 W = 4
@@ -36,13 +36,13 @@ def step(H, k):
     return apply_at(H, k, compress)
 
 
-def build() -> Netlist:
-    net = Netlist("mul4", with_clock=False, with_reset=False)
-    a, b = net.input(UInt(W), "a"), net.input(UInt(W), "b")
+def build() -> SpireIR:
+    ir = SpireIR("mul4", with_clock=False, with_reset=False)
+    a, b = ir.input(UInt(W), "a"), ir.input(UInt(W), "b")
     # column k holds every partial product a[i]&b[j] with i+j == k, j ascending (= BitHeap.ppHeap); 2W columns (top one empty) so carries
     # never create a column and the two rows have exactly 2W bits — the product width.
     cols = [[a[i] & b[j] for j in range(W) for i in range(W) if i + j == k] for k in range(2 * W)]
     heap = Fold(step, IRComposite(cols), schedule(len(c) for c in cols))
-    p = net.output(UInt(2 * W), "p")
+    p = ir.output(UInt(2 * W), "p")
     p <<= heap[:, 0] + heap[:, 1]          # final adder over the two rows
-    return net
+    return ir

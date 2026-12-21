@@ -643,6 +643,6 @@ class I2cMasterTop(Component):
         make_bit_ctrl()
 
 
-_net = I2cMasterTop().to_netlist("i2c_master_top", with_clock=True, with_reset=False)
+_net = I2cMasterTop().to_ir("i2c_master_top", with_clock=True, with_reset=False)
 _net.clk.name = "wb_clk_i"
 _net.to_verilog_file("design.v")

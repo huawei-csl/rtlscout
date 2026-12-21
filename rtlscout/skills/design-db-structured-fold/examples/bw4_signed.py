@@ -3,7 +3,7 @@ step as the unsigned example (so its value-preservation proof is reused verbatim
 differs: the sign-row partial products are complemented and two correction constants are added, so that the
 heap's value ≡ a·b (mod 2^8). Signed IO; the golden is `mulSS`."""
 from spire.expr import Bool, Const, SInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.design_db.lean.structured import Fold, IRComposite, append, apply_at, cons, head, tail
 
 W = 4
@@ -30,9 +30,9 @@ def step(H, k):
     return apply_at(H, k, compress)
 
 
-def build() -> Netlist:
-    net = Netlist("bw4", with_clock=False, with_reset=False)
-    a, b = net.input(SInt(W), "a"), net.input(SInt(W), "b")
+def build() -> SpireIR:
+    ir = SpireIR("bw4", with_clock=False, with_reset=False)
+    a, b = ir.input(SInt(W), "a"), ir.input(SInt(W), "b")
     n = W - 1                                                     # sign position; magnitude bits 0..n-1
     cols = [[] for _ in range(2 * W)]
     # the heap is built in the order BitHeap.bwHeap builds it, so `init0 = bwHeap … ` holds by `rfl`:
@@ -46,6 +46,6 @@ def build() -> Netlist:
     cols[W].append(Const(1, Bool()))                              # Baugh-Wooley corrections: +2^W …
     cols[2 * W - 1].append(Const(1, Bool()))                      # … and +2^(2W-1): heap ≡ a·b (mod 2^(2W))
     heap = Fold(step, IRComposite(cols), schedule(len(c) for c in cols))
-    p = net.output(SInt(2 * W), "p")
+    p = ir.output(SInt(2 * W), "p")
     p <<= heap[:, 0] + heap[:, 1]
-    return net
+    return ir

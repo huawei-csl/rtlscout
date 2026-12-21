@@ -27,7 +27,7 @@ pairs += list(zip(rnd(600, 14, 31), rnd(600, 14, 31)))       # around overflow
 pairs += list(zip(rnd(400, 0, 1), rnd(400, 0, 32)))          # subnormal inputs
 
 def sim_vecs(comp):
-    sim = Simulator(comp.to_module("m", with_clock=False, with_reset=False)); out = []
+    sim = Simulator(comp.to_ir("m", with_clock=False, with_reset=False)); out = []
     for a, b in pairs:
         sim.set(comp.io.a, a); sim.set(comp.io.b, b); sim.eval(); out.append(sim.get(comp.io.y))
     return out

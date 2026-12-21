@@ -86,10 +86,10 @@ def test1():
     save_vcd = False
 
     if use_simple_generation:
-        module = mult.to_netlist(module_name, with_clock=True)
+        ir = mult.to_ir(module_name, with_clock=True)
         rtl_path = "int_multiplier.v"
-        module.to_verilog_file(rtl_path)
-        top_module_name = module.name
+        ir.to_verilog_file(rtl_path)
+        top_module_name = ir.name
     else:
         vectors = generate_vectors(
             vec_cls=vec_cls,

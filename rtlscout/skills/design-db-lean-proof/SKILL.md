@@ -8,7 +8,7 @@ description: Start here for any Lean-gated slot — `spire db verify --workspace
 A Lean-gated slot's oracle is a kernel-checked proof that your design equals the golden:
 `Spec.Correct D<hash>_Circuit.eval` (combinational: equal on every input) or
 `Spec.Correct D<hash>_Circuit.machine` (clocked: equal output trace on every input sequence).
-The gate translates your netlist to `D<hash>_Circuit.lean` itself; you supply only the proof.
+The gate translates your Spire IR to `D<hash>_Circuit.lean` itself; you supply only the proof.
 
 ## What the library offers, and what it does not prescribe
 
@@ -33,7 +33,7 @@ Whole-design `bv_decide` remains a fine tool where it terminates, and `generaliz
 
 ## Workflow
 
-1. Write `work/<your_design>.py` (any name; `build() -> Component/Netlist`), then get the workspace:
+1. Write `work/<your_design>.py` (any name; `build() -> Component/SpireIR`), then get the workspace:
    ```
    spire db verify work/<your_design>.py --slot <slot> --workspace work/ws
    ```
@@ -58,7 +58,7 @@ usually an integer-level statement. Prove the integer statement, convert:
 theorem implements : Spec.Correct D_aCircuit.eval :=
   (Mmac.equiv _).mp (by intro i; and_intros <;> (simp [D_aCircuit.eval]; ac_rfl))
 ```
-`simp` needs one `@[simp]` exactness lemma per arithmetic shape in your netlist
+`simp` needs one `@[simp]` exactness lemma per arithmetic shape in your Spire IR
 (`(addSS 17 a b).toInt = a.toInt + b.toInt`, proven with `bv_decide` on the overflow flag) —
 copy the pattern from an admitted design's proof.
 

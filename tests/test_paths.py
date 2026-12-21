@@ -96,7 +96,7 @@ def test_spire_hdl_root(env, tmp_path):
 
 
 def test_spire_sources_inside_the_package_come_first(env, tmp_path):
-    """spire-hdl >= 0.4.1 ships docs/ and examples/ in the package; 0.4.0 has them only in a source tree."""
+    """Prefer bundled docs and examples when available, with a source tree as fallback."""
     pkg, tree = tmp_path.resolve() / "site-packages" / "spire", tmp_path.resolve() / "spire-hdl"
     (tree / "docs").mkdir(parents=True)
     (tree / "docs" / "hints.md").write_text("tree\n")
@@ -104,7 +104,7 @@ def test_spire_sources_inside_the_package_come_first(env, tmp_path):
     (tree / "testing" / "examples" / "component_example.py").write_text("tree\n")
     env.setenv("RTLSCOUT_SPIRE_HDL_DIR", str(tree))
     env.setattr(paths, "spire_package_dir", lambda: pkg)
-    pkg.mkdir(parents=True)                                       # a 0.4.0-style package: sources only
+    pkg.mkdir(parents=True)                                       # a package with sources only
     assert paths.spire_docs_dir() == tree / "docs"
     assert paths.spire_example("component_example.py", "testing/examples/component_example.py") == \
         tree / "testing" / "examples" / "component_example.py"

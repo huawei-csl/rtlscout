@@ -31,7 +31,7 @@ from spire.arithmetic.int_multipliers.multipliers.multipliers_ext_optimized impo
 )
 from spire.arithmetic.prefix_adders.adders import StageBasedPrefixAdder
 from spire.helpers import run_vectors_on_simulator
-from spire.component import Netlist as Module
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.verilog_testbench import TestbenchGenSimulator, write_vector_data_file
 from spire.various.vcd_writer import write_vcd
@@ -123,30 +123,30 @@ def run_component_with_vectors(
     def _join(name: str) -> str:
         return os.path.join(base_dir, name)
 
-    module: Module = component.to_netlist(module_name, with_clock=with_clock)
+    ir: SpireIR = component.to_ir(module_name, with_clock=with_clock)
     if not vectors:
         raise ValueError("No vectors generated for the current configuration.")
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     sim.trace_enabled = True
     run_vectors_on_simulator(
         sim, vectors, decoder=decoder, print_on_pass=False, test_name="Sprout Simulation"
     )
 
-    basename = module.name.lower()
+    basename = ir.name.lower()
     tb_name_lower = f"{basename}_tb"
     if save_vcd:
         sim_vcd_filename = _join(f"{tb_name_lower}_sim_sprout.vcd")
         write_vcd(
             trace_by_names=sim.get_trace_by_names(),
             filename=sim_vcd_filename,
-            top_module=module.name,
+            top_module=ir.name,
             timescale="1ns",
         )
     else:
         sim_vcd_filename = None
 
-    sim_tb = TestbenchGenSimulator(module)
+    sim_tb = TestbenchGenSimulator(ir)
     run_vectors_on_simulator(
         sim_tb, vectors, decoder=decoder, print_on_pass=False, test_name="TbGen Simulation"
     )
@@ -165,23 +165,23 @@ def run_component_with_vectors(
     else:
         sim_tb.to_testbench_file(tb_filename)
         
-    module.to_verilog_file(verilog_filename)
+    ir.to_verilog_file(verilog_filename)
     
     tb_vcd_filename = _join(f"{tb_name_lower}_sim_verilator.vcd") if save_vcd else None
     obj_dir = _join("out_tb")
     if run_verilator:
         verilator_log_path = _join(f"{tb_name_lower}_verilator.log")
-        _run_verilator(verilog_filename, tb_filename, f"{module.name}_tb", log_path=verilator_log_path, test_name="Verilator Simulation", vcd_file_path=tb_vcd_filename, obj_dir=obj_dir)
+        _run_verilator(verilog_filename, tb_filename, f"{ir.name}_tb", log_path=verilator_log_path, test_name="Verilator Simulation", vcd_file_path=tb_vcd_filename, obj_dir=obj_dir)
     else:
         verilator_log_path = None
 
 
     return {
-        "module": module,
-        "module_name": module.name,
+        "module": ir,
+        "module_name": ir.name,
         "vectors": vectors,
         "tb_filename": tb_filename,
-        "tb_name": module.name + "_tb",
+        "tb_name": ir.name + "_tb",
         "verilog_filename": verilog_filename,
         "data_filename": data_filename,
         "sim_vcd_filename": sim_vcd_filename,

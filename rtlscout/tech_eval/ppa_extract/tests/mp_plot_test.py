@@ -28,11 +28,11 @@ def run_ppa_mp():
         fsa_cls=FSAOption.PREFIX_SKLANSKY.value,
     )
 
-    module = mult.to_netlist(f"Mul{n_bits}", with_clock=True)
+    ir = mult.to_ir(f"Mul{n_bits}", with_clock=True)
 
     rtl_path = "int_multiplier.v"
-    module.to_verilog_file(rtl_path)
-    top_module_name = module.name
+    ir.to_verilog_file(rtl_path)
+    top_module_name = ir.name
 
     target_delays = get_target_delay(n_bits)
 

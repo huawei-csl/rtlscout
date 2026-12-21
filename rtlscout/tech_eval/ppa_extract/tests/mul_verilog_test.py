@@ -39,7 +39,6 @@ from rtlscout.tech_eval.ppa_extract.core.template import lib_time_unit, technolo
 from rtlscout.tech_eval.ppa_extract.sweeps.multipliers.mul_add_sweep_mp import MultiplierCfg
 
 from spire import Component
-from spire.component import Netlist as Module
 
 
 n_bits = 3
@@ -77,13 +76,13 @@ design_prefix = "design"
 
 # generate one instance of the design
 impl : Component = config.gen_instance()
-module = impl.to_netlist(f"{design_prefix}", with_clock=True)
+ir = impl.to_ir(f"{design_prefix}", with_clock=True)
 
 # print verilog
-module.to_verilog_file(f"{design_prefix}.v")
+ir.to_verilog_file(f"{design_prefix}.v")
 print(f"Verilog written to {design_prefix}.v")
 
-verilog = module.to_verilog()
+verilog = ir.to_verilog()
 #print(verilog)
 
 # print number of characters in the verilog

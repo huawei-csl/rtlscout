@@ -24,7 +24,7 @@ is different.
 `<Circuit>` is your `D<hash>_Circuit`. Every other `<NAME>` is a constant you declare in your design file as a
 module-level non-negative integer (`WORST_CYCLES = 1000`). The gate reads it, writes its value into the statement and
 records it with the design. A bound is a claim: too small and it cannot be proved; too large and it costs you, since
-in a slot ranked by `warp` it is the cycle count of your cost. The same netlist with another bound is another design.
+in a slot ranked by `warp` it is the cycle count of your cost. The same circuit with another bound is another design.
 `spire db verify work/<your_design>.py --slot <slot> --workspace work/ws` prints the filled statement and the file
 to write.
 
@@ -43,7 +43,7 @@ one valid design admitted, compare several candidates by cost and prove only one
 
 ## The gate, in order
 
-1. Translates your netlist to `D<hash>_Circuit.lean` (`State`, `init`, `next`, `out`, `machine`; `stateBits`,
+1. Translates your Spire IR to `D<hash>_Circuit.lean` (`State`, `init`, `next`, `out`, `machine`; `stateBits`,
    `flipBit` when the slot says `state_addressing`; see "Registers without reset" for designs that have them).
 2. Fills the statement, builds your proof, audits the axioms: no `sorry`, no `axiom`; `bv_decide` is fine.
 3. Runs the slot's `tb.sv` (its default run and its `testbench_checks`, e.g. an adversarial environment whose cycle
@@ -77,7 +77,7 @@ The starting point's proof is usually built in layers (in the `accel_core` slots
 
 1. **Circuit facts.** One lemma per output and per register update in each controller state, each closed by
    `bv_decide` on the translated circuit (the `circ` macro: `simp only [GoldenCircuit.out, GoldenCircuit.next, …]`,
-   `spire_unfold`, `bv_decide`). The only layer that reads the netlist.
+   `spire_unfold`, `bv_decide`). The only layer that reads the IR.
 2. **Invariant** over the world (`Inv X W w`), one clause per controller state: what the buffers, the request queues,
    the accumulators and the output memory hold. `inv_init`, `inv_step`, `inv_run`; safety follows at the first `done`.
 3. **Progress measure** (`phi`): never decreases, rises under a fair environment; gives liveness.

@@ -12,7 +12,7 @@ oracle, structurally deduped, metric-stamped, and only then admitted. Rejections
 ## Author in spire (primary path)
 
 Spire is this ecosystem's design language; Verilog is only the intermediate representation.
-Write a python design file defining `build() -> Netlist/Component` and insert it directly:
+Write a python design file defining `build() -> SpireIR/Component` and insert it directly:
 
 ```
 spire db insert cand.py --slot <name|key> --source agent:<who-you-are>
