@@ -200,8 +200,8 @@ def simulate(sources: List[Path], top_module: str, workdir: Path, build_timeout:
         shutil.rmtree(obj_dir, ignore_errors=True)
 
 
-def parse_testbench_checks(sim_stdout: str, sim_stderr: str) -> List[Dict[str, Any]]:
-    checks: List[Dict[str, Any]] = []
+def parse_testbench_summary(sim_stdout: str, sim_stderr: str) -> tuple[int, int]:
+    """Return (total, errors) without allocating a record per check."""
     lines = (sim_stdout + "\n" + sim_stderr).splitlines()
 
     # New format: TB_SUMMARY total=N errors=M  (emitted at end of testbench)
@@ -209,21 +209,22 @@ def parse_testbench_checks(sim_stdout: str, sim_stderr: str) -> List[Dict[str, A
         if "TB_SUMMARY" not in line:
             continue
         kv = {k: v for tok in line.split() if "=" in tok for k, v in [tok.split("=", 1)]}
-        total  = int(kv.get("total",  0))
-        errors = int(kv.get("errors", 0))
-        passed = total - errors
-        # Emit one record per check so that len(checks)==total and
-        # sum(c["passed"]) == passed, matching the existing accounting.
-        for _ in range(errors):
-            checks.append({"passed": False})
-        for _ in range(passed):
-            checks.append({"passed": True})
-        return checks
+        return int(kv.get("total", 0)), int(kv.get("errors", 0))
     last_1000_characters_stdout = sim_stdout[-1000:] if len(sim_stdout) > 1000 else sim_stdout
     last_1000_characters_stderr = sim_stderr[-1000:] if len(sim_stderr) > 1000 else sim_stderr
     raise ValueError("No TB_SUMMARY line found in simulation output" +
                      f"\nLast 1000 characters of stdout:\n{last_1000_characters_stdout}" +
                      f"\nLast 1000 characters of stderr:\n{last_1000_characters_stderr}")
+
+
+def parse_testbench_checks(sim_stdout: str, sim_stderr: str) -> List[Dict[str, Any]]:
+    checks: List[Dict[str, Any]] = []
+    total, errors = parse_testbench_summary(sim_stdout, sim_stderr)
+    for _ in range(errors):
+        checks.append({"passed": False})
+    for _ in range(total - errors):
+        checks.append({"passed": True})
+    return checks
 
 
 def parse_sim_stats(sim_stdout: str, sim_stderr: str) -> Dict[str, Any]:
