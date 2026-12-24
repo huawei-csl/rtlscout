@@ -123,13 +123,13 @@ class EvaluationResult:
                     lines.append(f"    {path_line}")
         else:
             lines.append(f"  Cost error: {self.cost.error}")
-        if self.cec is not None and self.cec.ran:
-            if self.cec.equivalent is True:
+        if self.cec is not None:
+            if not self.cec.ran or not self.cec.tool_ok or self.cec.equivalent is None:
+                lines.append(f"CEC: ERROR ({_truncate(self.cec.error or 'no verdict', limit)})")
+            elif self.cec.equivalent is True:
                 lines.append("CEC: EQUIVALENT")
-            elif self.cec.equivalent is False:
-                lines.append("CEC: NOT EQUIVALENT (design differs from golden reference)")
             else:
-                lines.append(f"CEC: ERROR ({_truncate(self.cec.error, limit)})")
+                lines.append("CEC: NOT EQUIVALENT (design differs from golden reference)")
         return "\n".join(lines)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -320,15 +320,12 @@ def evaluate(
         design_top_module: Top module of the design (for cost extraction).
                           If None, cost extraction will auto-detect.
         cost_metric: Cost metric to use. Defaults to YosysTransistorCost.
-        language: Design language ('verilog' or 'spirehdl').
-        design_file: Main design file name (e.g. 'design.sv' or 'design.py').
-                     For Spire, only this file is compiled. For Verilog,
-                     all .sv/.v files are still used for simulation but this
-                     identifies the primary design.
-        run_cec: If True (the default) and cec_reference is given, run a
-                 combinational equivalence check of the design against
-                 cec_reference and gate `passed` on it. Only runs when
-                 correctness already passed. Pass False to skip the check.
+        language: Design language ('verilog', 'spirehdl' or 'amaranth').
+        design_file: If given, use only this design file. Otherwise discover
+                     flat .sv/.v sources or run the Python generators. Spire
+                     and Amaranth always use the generated design.v.
+        run_cec: With a reference, require a successful equivalence proof
+                 unless explicitly disabled. A failed RTL simulation skips CEC.
         cec_reference: Absolute path to the golden reference Verilog (.v/.sv).
         run_rtl_sim: If True (the default) run the verilator RTL correctness simulation.
                      Pass False to skip it — cost still runs, and CEC still runs if a
@@ -391,22 +388,31 @@ def evaluate(
                                 sim_stats=correctness.sim_stats if correctness else None)
 
     # Combinational equivalence check vs a golden reference.
+    cec_required = run_cec and cec_reference is not None
     sim_failed = correctness is not None and not correctness.passed
     cec_result = None
-    if run_cec and cec_reference is not None and verilog_file is not None and not sim_failed:
+    if cec_required and not sim_failed:
         from rtlscout.equivalence import run_cec as _run_cec
+        design = verilog_file
+        if design is None:
+            # Match synthesis order and testbench exclusions.
+            sources = sorted(workdir.glob("*.sv")) + sorted(workdir.glob("*.v"))
+            design = [p for p in sources if p.name not in ("tb.sv", "tb.v")]
         cec_result = _run_cec(
-            design_file=Path(verilog_file),
+            design_file=design,
             reference_file=Path(cec_reference),
             workdir=workdir,
             design_top_module=design_top_module,
         )
+        if cec_result is None:
+            cec_result = CECResult(ran=False, equivalent=None, tool_ok=False,
+                                   error="required CEC returned no result")
 
-    cec_ok = cec_result is None or not cec_result.ran or cec_result.equivalent is True
-    if correctness is not None:                  # sim ran: pass needs sim-pass (+ CEC if any)
-        passed = correctness.passed and cec_ok
-    else:                                        # sim skipped: rely on CEC's verdict, if any
-        passed = cec_result is not None and cec_result.ran and cec_result.equivalent is True
+    if cec_required:
+        passed = (not sim_failed and cec_result is not None and cec_result.ran
+                  and cec_result.tool_ok and cec_result.equivalent is True)
+    else:
+        passed = correctness is not None and correctness.passed
 
     return EvaluationResult(
         correctness=correctness,
