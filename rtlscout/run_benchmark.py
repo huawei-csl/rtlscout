@@ -8,7 +8,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from rtlscout.agent_backend import BackendConfig
+from rtlscout.agent_backend import BackendConfig, wall_clock_seconds
 from rtlscout.benchmarks import load_benchmarks
 from rtlscout.cost import COST_METRICS, make_cost_metric
 from rtlscout.runner import default_benchmarks_roots, parse_model_spec, run_agent_on_benchmark
@@ -63,9 +63,9 @@ def main(argv=None):
                         help="Agent backend: 'react' (default, in-process loop) or 'opencode' "
                              "(external shell agent). NOTE: this single-run path produces ADVISORY "
                              "numbers only; for authoritative re-eval use rtlscout.run_multirun --total-runs 1")
-    parser.add_argument("--wall-clock-min", type=float, default=10.0,
+    parser.add_argument("--wall-clock-min", type=wall_clock_seconds, dest="wall_clock_s", metavar="MINUTES", default=600,
                         help="Hard wall-clock budget in MINUTES for the opencode backend "
-                             "(default 10; 0 = no limit). The react backend ignores this.")
+                             "(default 10; 0 = no limit; minimum positive budget 1 second). The react backend ignores this.")
     parser.add_argument("--design-db-skills", action="store_true",
                         help="Include the design-DB skills layer in the opencode run: skill pack, rtl-subcircuit/rtl-dv-prep subagents, AGENTS.md section, and the DB handover. The DB itself is spire's (auto-creates on use); this flag adds the guidance.")
     parser.add_argument("--design-db-path", default=None,
@@ -101,7 +101,7 @@ def main(argv=None):
         dont_touch_main_arith=args.dont_touch_main_arith,
         run_cec=not args.skip_cec,
         backend_cfg=BackendConfig(
-            name=args.agent_backend, wall_clock_s=int(args.wall_clock_min * 60),
+            name=args.agent_backend, wall_clock_s=args.wall_clock_s,
             design_db_skills=args.design_db_skills,
             design_db_path=Path(args.design_db_path) if args.design_db_path else None),
     )

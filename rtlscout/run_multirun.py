@@ -18,7 +18,7 @@ Run as ``python -m rtlscout.run_multirun``.
 import argparse
 from pathlib import Path
 
-from rtlscout.agent_backend import BackendConfig
+from rtlscout.agent_backend import BackendConfig, wall_clock_seconds
 from rtlscout.cost import COST_METRICS
 from rtlscout.multirun import run_multirun
 
@@ -89,9 +89,9 @@ def main(argv=None):
     parser.add_argument("--reeval", action="store_true",
                         help="Force the authoritative post-run re-score on the react path too "
                              "(always on for opencode) — for apples-to-apples A/B parity")
-    parser.add_argument("--wall-clock-min", type=float, default=10.0,
+    parser.add_argument("--wall-clock-min", type=wall_clock_seconds, dest="wall_clock_s", metavar="MINUTES", default=600,
                         help="Hard per-run wall-clock budget in MINUTES for the opencode backend "
-                             "(default 10; 0 = no limit). The react backend ignores this and uses "
+                             "(default 10; 0 = no limit; minimum positive budget 1 second). The react backend ignores this and uses "
                              "--max-steps instead.")
     parser.add_argument("--design-db-skills", action="store_true",
                         help="Include the design-DB skills layer in the opencode runs: skill pack, rtl-subcircuit/rtl-dv-prep subagents, AGENTS.md section, and the DB handover. The DB itself is spire's (auto-creates on use); this flag adds the guidance.")
@@ -105,7 +105,7 @@ def main(argv=None):
 
     backend_cfg = BackendConfig(
         name=args.agent_backend, deploy_mode=args.mode, reeval=args.reeval,
-        wall_clock_s=int(args.wall_clock_min * 60), design_db_skills=args.design_db_skills,
+        wall_clock_s=args.wall_clock_s, design_db_skills=args.design_db_skills,
         design_db_path=Path(args.design_db_path) if args.design_db_path else None,
     )
 

@@ -22,6 +22,8 @@ require — so returning it is what keeps the Phase-0 react path byte-identical.
 """
 from __future__ import annotations
 
+import argparse
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Protocol
@@ -31,6 +33,14 @@ if TYPE_CHECKING:  # type-only imports — keeps this module import-light and cy
     from rtlscout.benchmarks import Benchmark
     from rtlscout.cost import CostMetric
     from rtlscout.sandbox import Sandbox
+
+
+def wall_clock_seconds(minutes: str) -> int:
+    """Parse a CLI budget in minutes, reserving zero seconds for unlimited runs."""
+    seconds = float(minutes) * 60
+    if not math.isfinite(seconds) or seconds < 0:
+        raise argparse.ArgumentTypeError("expected a finite, non-negative number of minutes")
+    return max(1, int(seconds)) if seconds else 0
 
 
 @dataclass
