@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import DesignDBError, register_slot, seed_original, pick_design
 from spire.design_db.store import DB_ENV, VERSION_DIR
 
@@ -25,7 +25,7 @@ def db(tmp_path, monkeypatch):
 
 def _adder_slot():
     """A slot matching the fake provider's canned design: module adder, a/b -> sum (mod 256)."""
-    m = Netlist("adder", with_clock=False, with_reset=False)
+    m = SpireIR("adder", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     s = m.output(UInt(8), "sum")
@@ -48,7 +48,7 @@ def test_fill_slot_offline_fake(db):
 
 
 def test_fill_refuses_unverified_slot(db):
-    m = Netlist("seqf", with_clock=True, with_reset=True)
+    m = SpireIR("seqf", with_clock=True, with_reset=True)
     din = m.input(UInt(4), "din")
     q = m.reg(UInt(4), "q", init=0)
     q <<= din
@@ -83,7 +83,7 @@ def test_decorator_fill_hook_composed(db, tmp_path, monkeypatch):
     log = tmp_path / "selections.jsonl"
     monkeypatch.setenv(SELECTION_LOG_ENV, str(log))
     from spire import UInt
-    from spire.component import Netlist
+    from spire.ir import SpireIR
     from spire.design_db import from_design_db
 
     fill = make_rtlscout_fill(model="fake:adder8_y_pass", total_runs=1, max_steps=8, language="verilog",
@@ -93,7 +93,7 @@ def test_decorator_fill_hook_composed(db, tmp_path, monkeypatch):
     def add8(a, b):
         return (a + b)[0:8]                  # truncating 8-bit add; traced slot ports: a, b -> y
 
-    m = Netlist("top_fill", with_clock=False, with_reset=False)
+    m = SpireIR("top_fill", with_clock=False, with_reset=False)
     a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")
     y <<= add8(a, b)                          # miss → campaign → gate → re-select → splice

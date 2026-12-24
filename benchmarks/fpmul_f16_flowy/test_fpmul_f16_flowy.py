@@ -13,7 +13,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from spire import Component, IORecord, Input, Output, UInt
+from spire import Component, SpireIR, IORecord, Input, Output, UInt
 from spire.expr import Const, Expr, mux, cat
 from spire.aiger import AigerExporter
 from spire.optimize import flowy_optimized
@@ -28,7 +28,7 @@ MAX_FINITE_E = MAX_E - 1    # 30
 PROD_W = 2 + 2 * FW         # 22
 
 
-def aig_gate_count(m: "Netlist") -> int:
+def aig_gate_count(m: SpireIR) -> int:
     """Return the AND-gate count from the AAG header."""
     m.collect_signals()
     header = AigerExporter(m).get_aag()[0].split()
@@ -252,7 +252,7 @@ def build_optimized(pareto_point=None):
         opt_fn = flowy_optimized(**_FLOWY_KWARGS, pareto_point=pareto_point)(_fpmul_f16_body)
     else:
         opt_fn = fpmul_f16_optimized
-    return _FpMulOptimized(opt_fn).to_netlist("fp_mul_e5f10", with_clock=False, with_reset=False)
+    return _FpMulOptimized(opt_fn).to_ir("fp_mul_e5f10", with_clock=False, with_reset=False)
 
 
 # ── Run ───────────────────────────────────────────────────────────────────────

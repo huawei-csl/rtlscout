@@ -204,7 +204,7 @@ trusted host independently gates your submissions into the real library.
 
 Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form): one
 file per design in `work/`, any name: every command takes its path (shown as `work/<your_design>.py`). It defines
-`build() -> Component/Netlist`. Start from `starting_point.py` or from the best admitted design's `design.py`.
+`build() -> Component/SpireIR`. Start from `starting_point.py` or from the best admitted design's `design.py`.
 Iterate with `spire db verify work/<your_design>.py --slot {slot_ref}` (advisory PASS/FAIL, writes nothing), then
 submit with `spire db insert work/<your_design>.py --slot {slot_ref} --source {source}`. Inspect results with
 {inspect} and judge by what the DB reports, never by your own estimate.
@@ -714,7 +714,7 @@ your submissions into the real library.
 
 Author in **spire** (this ecosystem's design language; Verilog is only the intermediate form): one file per design
 in `work/`, any name: every command takes its path (shown as `work/<your_design>.py`). It defines
-`build() -> Component/Netlist`. Start from `starting_point.py` or from an admitted design's `design.py`. Iterate with
+`build() -> Component/SpireIR`. Start from `starting_point.py` or from an admitted design's `design.py`. Iterate with
 `spire db verify work/<your_design>.py --slot {slot_ref}` (advisory, writes nothing), then submit with
 `spire db insert work/<your_design>.py --slot {slot_ref} --source {source}`. Judge by what the DB reports
 (`spire db show {slot_ref} --objective …`), never by your own estimate. Skills are in `.opencode/skills/`

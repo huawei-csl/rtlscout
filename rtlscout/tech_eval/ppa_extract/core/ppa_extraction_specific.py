@@ -9,7 +9,6 @@ from rtlscout.tech_eval.int_tb_sim import run_component_with_vectors
 from rtlscout.tech_eval.ppa_extract.core.ppa_configs import InstanceConfig
 from rtlscout.tech_eval.ppa_extract.core.ppa_extraction import get_ppa, remove_worker_path
 from spire import Component
-from spire.component import Netlist as Module
 from spire.helpers import get_yosys_metrics, refactor_module_to_aig
 
 from spire.helpers import sim_and_switch_count
@@ -91,15 +90,15 @@ def _run_single(
     
     # generate one instance of the design
     impl : Component = config.gen_instance()
-    module = impl.to_netlist(f"{design_prefix}", with_clock=True)
+    ir = impl.to_ir(f"{design_prefix}", with_clock=True)
     
     basic = vectors is None
     if basic:
 
 
         rtl_path = os.path.join(worker_path, rtl_filename)
-        module.to_verilog_file(rtl_path)
-        top_module_name = module.name
+        ir.to_verilog_file(rtl_path)
+        top_module_name = ir.name
 
         res = get_ppa(
             rtl_path=rtl_path,
@@ -112,11 +111,11 @@ def _run_single(
     else:
         
         # convert to aig and do some optimizations on it, optional
-        # module = refactor_module_to_aig(module, optimize=True)
+        # ir = refactor_module_to_aig(ir, optimize=True)
         sim_result = run_component_with_vectors(
             impl,
             vectors,
-            module_name=module.name,
+            module_name=ir.name,
             tb_from_data=True,
             worker_path=worker_path,
             save_vcd=save_vcd,
@@ -138,10 +137,10 @@ def _run_single(
             technology=technology,
         )
         
-        yosys_metrics = get_yosys_metrics(module)
+        yosys_metrics = get_yosys_metrics(ir)
         res['estimated_num_transistors'] = yosys_metrics['estimated_num_transistors']
         
-        switches = sim_and_switch_count(module, vectors)
+        switches = sim_and_switch_count(ir, vectors)
         res['switch_count'] = switches
         
 

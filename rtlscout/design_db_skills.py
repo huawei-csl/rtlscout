@@ -54,7 +54,7 @@ workdirs/tags, and it may give you a search LENS (e.g. depth-first structures, a
 sharing, start-from-Pareto): follow it rather than the generic approach.
 
 Author in spire — this ecosystem's design language (Verilog is only the intermediate
-representation): write <workdir>/design.py defining build() -> Netlist/Component. The slot's
+representation): write <workdir>/design.py defining build() -> SpireIR/Component. The slot's
 starting_point.py (under <db_root>/v1/<spec_key>/) shows the current implementation in exactly
 that form — start from it unless your lens says otherwise. Direct Verilog (design.v) is the
 fallback, not the norm.

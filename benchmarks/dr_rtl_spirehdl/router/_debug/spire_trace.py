@@ -16,7 +16,7 @@ sys.path.insert(0, str(REPO))
 # Load the design by importing the starting_point script.
 # starting_point.py calls `RouterTop().to_verilog_file("design.v", ...)` at
 # the end, which writes design.v into the cwd. We don't care about that here —
-# we re-instantiate the Component and lower it to a Netlist for the Simulator.
+# we re-instantiate the Component and lower it to a SpireIR for the Simulator.
 import importlib.util
 START = REPO / "benchmarks/dr_rtl_spirehdl/router/context/starting_point.py"
 
@@ -28,7 +28,7 @@ os.chdir(tmpdir)
 spec = importlib.util.spec_from_file_location("router_design", START)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-m = mod.RouterTop().to_netlist("router_top", with_clock=True)
+m = mod.RouterTop().to_ir("router_top", with_clock=True)
 
 from spire import Simulator
 sim = Simulator(m)

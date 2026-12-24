@@ -43,6 +43,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # ---------------------------------------------------------------------------
 # spire-hdl imports
 # ---------------------------------------------------------------------------
+import spire
 from spire.arithmetic.arithmetic_generator import (
     AdderGeneratorConfig,
     FpAdderGeneratorConfig,
@@ -76,7 +77,7 @@ from rtlscout import paths
 
 BENCHMARKS_DIR = paths.workspace_root() / "benchmarks"    # the checkout (or RTLSCOUT_HOME) benchmark tree
 
-SPIREHDL_SRC = Path("/workspaces/rtl_scout/deps/spire-hdl/src/spire")
+SPIREHDL_SRC = Path(spire.__file__).resolve().parent
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +300,7 @@ def _mac_description(cfg: MacGeneratorConfig, module_name: str,
 
 
 def _matmul_description(cfg, module_name: str, result: GenerationResult) -> str:
-    m = result.module
+    m = result.ir
     inputs_desc = ", ".join(
         f"{s.name} ({s.typ.width}-bit)" for s in _get_inputs(m)
     )
@@ -318,7 +319,7 @@ def _matmul_description(cfg, module_name: str, result: GenerationResult) -> str:
 
 
 def _matmul_fused_description(cfg, module_name: str, result: GenerationResult) -> str:
-    m = result.module
+    m = result.ir
     inputs_desc = ", ".join(
         f"{s.name} ({s.typ.width}-bit)" for s in _get_inputs(m)
     )
@@ -366,7 +367,7 @@ def _fpadd_description(cfg: FpAdderGeneratorConfig, module_name: str) -> str:
 
 def _fpmatmulacc_description(cfg: FpMatmulAccumulateGeneratorConfig,
                              module_name: str, result: GenerationResult) -> str:
-    m = result.module
+    m = result.ir
     total_w = 1 + cfg.exponent_width + cfg.fraction_width
     inputs_desc = ", ".join(
         f"{s.name} ({s.typ.width}-bit)" for s in _get_inputs(m)
@@ -423,7 +424,7 @@ def _create_benchmark(
         shutil.rmtree(bench_dir)
     bench_dir.mkdir(parents=True)
 
-    m = result.module
+    m = result.ir
     input_names = [s.name for s in _get_inputs(m)]
     input_widths = [s.typ.width for s in _get_inputs(m)]
     output_names = [s.name for s in _get_outputs(m)]
@@ -529,7 +530,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                 FW={cfg.fraction_width},
                 subnormals={cfg.subnormals},
             )
-            m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+            m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
             m.to_verilog_file("design.v")
         """)
 
@@ -547,7 +548,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                 FW={cfg.fraction_width},
                 subnormals={cfg.subnormals},
             )
-            m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+            m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
             m.to_verilog_file("design.v")
         """)
 
@@ -577,7 +578,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                     mult_cfg=None,
                 )
                 component = FpMatmulAccumulateComponent(core_cfg)
-                m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+                m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
                 m.to_verilog_file("design.v")
             """)
         else:
@@ -625,7 +626,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                     mult_cfg=mult_cfg,
                 )
                 component = FpMatmulAccumulateComponent(core_cfg)
-                m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+                m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
                 m.to_verilog_file("design.v")
             """)
 
@@ -650,7 +651,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                     add_cfg=AdderConfig(use_operator=True, encoding=Encoding.{enc_name}),
                 )
                 component = MatmulAccumulateComponent(core_cfg, signed_io_type=True)
-                m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+                m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
                 m.to_verilog_file("design.v")
             """)
         else:
@@ -691,7 +692,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                     add_cfg=adder_cfg,
                 )
                 component = MatmulAccumulateComponent(core_cfg, signed_io_type=False)
-                m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+                m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
                 m.to_verilog_file("design.v")
             """)
 
@@ -727,7 +728,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                 encoding=Encoding.{enc_name},
             )
             component = MatmulAccumulateFusedComponent(core_cfg)
-            m = component.to_netlist("{module_name}", with_clock=False, with_reset=False)
+            m = component.to_ir("{module_name}", with_clock=False, with_reset=False)
             m.to_verilog_file("design.v")
         """)
 
@@ -753,7 +754,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                 input_encoding=Encoding.{cfg.input_encoding.name},
             )
             result = generate_multiplier(cfg)
-            result.module.to_verilog_file("design.v")
+            result.ir.to_verilog_file("design.v")
         """)
 
     if gen_type == "adder":
@@ -773,7 +774,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                 full_output_bit=True,
             )
             result = generate_adder(cfg)
-            result.module.to_verilog_file("design.v")
+            result.ir.to_verilog_file("design.v")
         """)
 
     if gen_type == "mac":
@@ -798,7 +799,7 @@ def _build_starting_point_script(gen_type: str, module_name: str, cfg: object) -
                 input_encoding=Encoding.{cfg.input_encoding.name},
             )
             result = generate_mac(cfg)
-            result.module.to_verilog_file("design.v")
+            result.ir.to_verilog_file("design.v")
         """)
 
     # Fallback: generic stub (shouldn't happen for known types)
@@ -890,9 +891,9 @@ def gen_multiplier(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_multiplier(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = args.name or f"mult{args.n_bits}"
-    y_width = _signal_width(result.module, "y")
+    y_width = _signal_width(result.ir, "y")
     description = _multiplier_description(cfg, module_name, y_width)
 
     _create_benchmark(
@@ -911,9 +912,9 @@ def gen_adder(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_adder(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = args.name or f"add{args.n_bits}"
-    y_width = _signal_width(result.module, "y")
+    y_width = _signal_width(result.ir, "y")
     description = _adder_description(cfg, module_name, y_width)
 
     _create_benchmark(
@@ -934,8 +935,8 @@ def gen_mac(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_mac(cfg, actions=actions)
 
-    module_name = result.module.name
-    m = result.module
+    module_name = result.ir.name
+    m = result.ir
     a_w = _signal_width(m, "a")
     b_w = _signal_width(m, "b")
     c_w = _signal_width(m, "c")
@@ -964,7 +965,7 @@ def gen_matmulacc(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_matmul_accumulate(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = args.name or f"matmulacc{args.dim_m}x{args.dim_n}x{args.dim_k}_{args.a_width}b"
     description = _matmul_description(cfg, module_name, result)
 
@@ -988,7 +989,7 @@ def gen_matmulacc_fused(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_matmul_accumulate_fused(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = args.name or f"matmulacc_fused{args.dim_m}x{args.dim_n}x{args.dim_k}_{args.a_width}b"
     description = _matmul_fused_description(cfg, module_name, result)
 
@@ -1007,7 +1008,7 @@ def gen_fpmul(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_fp_multiplier(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = args.name or _fp_bench_name("fpmul", args.exponent_width, args.fraction_width)
     description = _fpmul_description(cfg, module_name)
 
@@ -1026,7 +1027,7 @@ def gen_fpadd(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_fp_adder(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = args.name or _fp_bench_name("fpadd", args.exponent_width, args.fraction_width)
     description = _fpadd_description(cfg, module_name)
 
@@ -1052,7 +1053,7 @@ def gen_fpmatmulacc(args: argparse.Namespace) -> None:
     actions = GenerationActions(simulate=True, num_vectors=args.num_vectors, targeted_test_vectors=True)
     result = generate_fp_matmul_accumulate(cfg, actions=actions)
 
-    module_name = result.module.name
+    module_name = result.ir.name
     bench_name = (args.name or
                   f"fpmatmulacc{args.dim_m}x{args.dim_n}x{args.dim_k}_e{args.exponent_width}f{args.fraction_width}")
     description = _fpmatmulacc_description(cfg, module_name, result)

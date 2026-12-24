@@ -8,7 +8,7 @@ description: Karatsuba, Toom-Cook, operand splitting, sharing across a dot produ
 If your design is an **algebraic re-arrangement** of the golden's arithmetic — fewer multiplies, shared
 sub-expressions across several products, a different addition tree — you do not need structured nodes and
 you do not need SAT. Both the golden and your design are `Nat` functions of the inputs' `toNat`; the gate's
-translation of your netlist unfolds to that `Nat` expression, and the rewrite is an identity you prove
+translation of your Spire IR unfolds to that `Nat` expression, and the rewrite is an identity you prove
 **once**, generically, and instantiate. The gate translates; **the proof is yours** — nothing generates it.
 
 One route among several: adapt it, combine it with the other recipe skills, or prove the design another way —

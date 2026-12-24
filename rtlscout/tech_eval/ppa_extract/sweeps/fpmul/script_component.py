@@ -2,12 +2,13 @@
 
 Reads a reference ``references/design_vXX.py`` script, patches the mantissa
 multiplier and exponent adder lines to use configurable implementations, then
-executes the script to obtain a Module which is converted to a Component.
+executes the script to obtain Spire IR and wrap it in a Component.
 """
 
 import ast
 from pathlib import Path
 
+from spire import Component
 from spire.arithmetic.int_arithmetic_config import (
     build_adder,
     build_multiplier,
@@ -163,7 +164,7 @@ def make_script_component_cls(script_path: str):
         adder_cfg=None,
     ):
         m = _run_patched_script(resolved, mult_cfg, adder_cfg)
-        return m.to_component()
+        return Component.from_ir(m)
 
     factory.__name__ = f"ScriptComponent_{Path(script_path).stem}"
     return factory

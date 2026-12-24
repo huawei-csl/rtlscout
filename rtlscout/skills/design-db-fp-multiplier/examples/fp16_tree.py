@@ -2,7 +2,7 @@
 `Fold` of 3:2 compressions over the partial-product bit-heap (the `design-db-structured-fold` recipe). The heap is
 built from the raw operand bits: the DAZ significand bit `i` of `a` is `hA & a[i]` with the hidden bit `hA` = "exponent
 field non-zero", so every leaf is a function of the input ports alone. Everything else is `FpMul.elaborate`.
-`build()` returns the Netlist."""
+`build()` returns the SpireIR."""
 from spire.arithmetic.floating_point.float_mult import FpMul
 from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
 from spire.expr import cat
@@ -68,4 +68,4 @@ class FpMulTree(FpMul):
 
 
 def build():
-    return FpMulTree(5, 10).to_netlist("fp16_ftz", with_clock=False, with_reset=False)
+    return FpMulTree(5, 10).to_ir("fp16_ftz", with_clock=False, with_reset=False)

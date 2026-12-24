@@ -39,7 +39,7 @@ def lean_slot(tmp_path):
     db = tmp_path / "db"
     key = register_slot(cand.CANDIDATES["BalancedMmac"](), db=db, name="mmac")
     freeze_lean_verification(key, db=db); seed_original(key, db=db)
-    shapes = collect_signed_arith_shapes(cand.CANDIDATES["BalancedMmac"]().to_netlist("g"))
+    shapes = collect_signed_arith_shapes(cand.CANDIDATES["BalancedMmac"]().to_ir("g"))
     add_spec(key, "Mmac", cand.CONTRACT.spec_lean("Mmac"), helper.layer_proof_lean("Mmac", shapes), author="human", db=db)
     return dict(db=db, key=key)
 
@@ -65,7 +65,7 @@ Path("work/design.py").write_text("from mmac_candidates import CANDIDATES\\ndef 
 spire = [{sys.executable!r}, "-m", "spire.design_db.cli", "db"] if False else ["spire", "db"]
 out = subprocess.run(spire + ["verify", "work/design.py", "--slot", slot, "--workspace", "work/ws", "--db", db], capture_output=True, text=True)
 h = re.search(r"D([0-9a-f]{{10}})_Proof", out.stdout + out.stderr).group(1); circ, proof = design_modules(h)
-Path(f"work/ws/{{proof}}.lean").write_text(candidate_proof_lean(collect_signed_arith_shapes(CANDIDATES["LeftDeepMmac"]().to_netlist("l")), circuit_module=circ, proof_module=proof))
+Path(f"work/ws/{{proof}}.lean").write_text(candidate_proof_lean(collect_signed_arith_shapes(CANDIDATES["LeftDeepMmac"]().to_ir("l")), circuit_module=circ, proof_module=proof))
 ins = subprocess.run(spire + ["insert", "work/design.py", "--slot", slot, "--proof", f"work/ws/{{proof}}.lean", "--source", "agent:rtl-slot", "--db", db], capture_output=True, text=True)
 if {tamper!r} and ins.returncode == 0:
     candidate = next(Path(db).glob(f"v1/*/designs/agent*/lean/{{proof}}.lean"))
@@ -933,5 +933,5 @@ def test_elaborator_cannot_supply_a_verdict(tmp_path):
             return CommandResult(0, '{"design_id":"fake","verdict":"PASS"}')
 
     judge = slots.JudgeContext(Worker(), env={"RTLSCOUT_REPO": str(SPIRE.parents[1])}, stage_root=tmp_path)
-    with pytest.raises(slots.DesignDBError, match="invalid elaborated netlist"):
+    with pytest.raises(slots.DesignDBError, match="invalid elaborated IR"):
         slots.submit_candidate(key, entry.name, source_db=shadow, target_db=real, provenance="agent", judge=judge)

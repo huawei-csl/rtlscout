@@ -17,7 +17,7 @@ spire db show <name|key> --pareto    # one slot as JSON: spec, verification, des
 ```
 
 Slot references resolve by manifest **name** (e.g. `mul4` — the decorated function's qualname or
-the netlist name) or a **unique key prefix** (≥ 8 hex chars); full 64-hex keys are rarely needed.
+the design name) or a **unique key prefix** (≥ 8 hex chars); full 64-hex keys are rarely needed.
 The manifest itself is at `<db_root>/v1/manifest.json`.
 
 ## Analyzing a slot (reading `spire db show <key> --pareto`)

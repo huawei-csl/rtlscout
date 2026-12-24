@@ -394,5 +394,5 @@ class PdpuDot4(Component):
                                      N_O, ES_O, MANT_O + 2)
 
 
-PdpuDot4().to_netlist("pdpu_top_pipelined", with_clock=True,
+PdpuDot4().to_ir("pdpu_top_pipelined", with_clock=True,
                       with_reset=False).to_verilog_file("design.v")

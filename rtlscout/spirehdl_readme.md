@@ -52,7 +52,7 @@ Beyond the automatic passes above, the unified arithmetic generator lets you han
 In its simplest form, Spire only needs these core files. This is intentional — the HDL is kept to a minimal, self-contained core, and higher-level features are layered on top:
 
 - **[`spire/expr.py`](src/spire/expr.py)** – the expression DSL. It provides bit-precise types such as `Bool`, `UInt`, and `SInt`, shared-expression caching, and the overloaded arithmetic / bitwise operators that make the Python syntax feel like an HDL.
-- **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. The flat netlist IR it lowers to lives in **[`spire/ir.py`](src/spire/ir.py)** (`Netlist`).
+- **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
 
 ### 📚 Further reading
@@ -166,18 +166,18 @@ The simulator keeps track of inputs, wires, outputs, and registers, supports `ev
 
 ### 3. Export, import & equivalence-check
 
-A `Component` converts to Verilog, AIGER, or the flat netlist IR — and re-imports the same formats — so you can hand a design to synthesis, optimize it externally, and check the result is still equivalent:
+A `Component` converts to Verilog, AIGER, or Spire IR — and re-imports the same formats — so you can hand a design to synthesis, optimize it externally, and check the result is still equivalent:
 
 ```python
-from spire import Component
+from spire import Component, SpireIR
 from spire.aig.aig_aigerverse import conv_aag_into_aig
 from aigverse import Aig, equivalence_checking
 
 verilog = demo.to_verilog(name="LogicDemo")   # synthesizable Verilog (str)
 aag     = demo.to_aag(name="LogicDemo")        # AIGER ASCII lines (list[str])
-net     = demo.to_netlist(name="LogicDemo")    # flat netlist IR (Netlist)
+ir: SpireIR = demo.to_ir(name="LogicDemo")
 
-demo2 = Component.from_netlist(net)            # re-import the IR (also: .from_verilog / .from_aag_lines)
+demo2 = Component.from_ir(ir)                 # re-import the IR (also: .from_verilog / .from_aag_lines)
 
 # equivalence-check the original against the re-imported design (aigverse, on their AIGs)
 a1 = conv_aag_into_aig(demo.to_aag(name="LogicDemo"), Aig())
@@ -185,10 +185,11 @@ a2 = conv_aag_into_aig(demo2.to_aag(name="LogicDemo"), Aig())
 assert equivalence_checking(a1, a2)
 ```
 
-## Components and the netlist IR
+## Components and Spire IR
 
-- `Component` is the one abstraction you author. It builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports designs from Verilog or AIG formats (`from_verilog`, `from_aag_lines`, `from_netlist`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired. Components expose `get_ios()` / `get_spec()` as the single IO normalization point — also what drives port regrouping when you import flattened designs (see [`component.py`](src/spire/component.py)).
-- `Netlist` (in [`spire.ir`](src/spire/ir.py)) is the flat, lowered netlist that every backend consumes — Spire's internal IR. Power users can build one directly: it offers constructors for inputs, outputs, wires, and registers; signal enumeration; Verilog emission with automatic width fitting; and an `analyze()` routine reporting combinational depth and node counts. The quick start never needs it.
+- `Component` is the one abstraction you author. It builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired. Components expose `get_ios()` / `get_spec()` as the single IO normalization point — also what drives port regrouping when you import flattened designs (see [`component.py`](src/spire/component.py)).
+- **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the flattened design's ports, signals, registers, memories and expressions. You can also construct one directly with `from spire import SpireIR`.
+- `Component.from_ir(ir)` wraps the design in a component and shares its signals. Use `component.load_ir(ir)` to load it into an existing component with matching IO.
 - Minimal end-to-end component example: [`testing/examples/simple_component.py`](testing/examples/simple_component.py).
 
 Short component + hierarchy usage example:

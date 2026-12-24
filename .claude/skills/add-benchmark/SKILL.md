@@ -101,11 +101,11 @@ Diagnosing this cost hours; the giveaway is `Path Group: path delay` (or `VCLK`)
   A word-boundary rename is safe (`sed -E 's/\bclk_i\b/clk/g; s/\brst_i\b/rst/g'`); check first that
   no bare `clk`/`rst` identifier already exists. Submodule-internal clock ports (e.g. a dual-port
   RAM's `clk0_i`/`clk1_i`) do not matter — only the **top-level** port is bound by STA.
-- **Spire benchmarks**: `to_netlist(..., with_clock=True)` already emits `clk` — just don't rename
+- **Spire benchmarks**: `to_ir(..., with_clock=True)` already emits `clk` — just don't rename
   it. If the design needs a *data* input called `rst` (a manual sync reset with `with_reset=False`),
   Spire reserves that name, so declare it `rst_i` and rename the emitted port back:
 
-      _net = MyDesign().to_netlist("my_top", with_clock=True, with_reset=False)
+      _net = MyDesign().to_ir("my_top", with_clock=True, with_reset=False)
       for _p in _net._ports:
           if _p.name == "rst_i":
               _p.name = "rst"

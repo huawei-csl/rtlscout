@@ -3,7 +3,7 @@ step as the structured-fold examples, only the initial heap differs. Rows are bu
 `BoothHeap.boothHeap` builds them (highest digit innermost; per digit the negate bit, then the row; every bit
 appended at the end of its column), then the sign-extension constant, so `init0 = <library term>` is `rfl`."""
 from spire.expr import Bool, Const, SInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.design_db.lean.structured import Fold, IRComposite, append, apply_at, cons, head, tail
 
 W = 4                                  # b's width must be even (radix-4 digits)
@@ -38,9 +38,9 @@ def mbits(one, two, neg, prev, bits):
     return out
 
 
-def build() -> Netlist:
-    net = Netlist("booth4", with_clock=False, with_reset=False)
-    a, b = net.input(SInt(W), "a"), net.input(SInt(W), "b")
+def build() -> SpireIR:
+    ir = SpireIR("booth4", with_clock=False, with_reset=False)
+    a, b = ir.input(SInt(W), "a"), ir.input(SInt(W), "b")
     la, sa = [a[i] for i in range(W - 1)], a[W - 1]              # magnitude bits and sign of a
     lb = [b[j] for j in range(W)]                                  # all bits of b, LSB first
     zero = Const(0, Bool())
@@ -61,6 +61,6 @@ def build() -> Netlist:
         if K >> k & 1:
             cols[k].append(Const(1, Bool()))
     heap = Fold(step, IRComposite(cols), schedule(len(c) for c in cols))
-    p = net.output(SInt(2 * W), "p")
+    p = ir.output(SInt(2 * W), "p")
     p <<= heap[:, 0] + heap[:, 1]
-    return net
+    return ir

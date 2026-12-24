@@ -5,7 +5,7 @@ design-DB slot candidates (decorate with @from_design_db, run ./evaluate_design 
 slots, fill them, re-evaluate to splice the selections).
 """
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.expr import mux_if
 
 
@@ -21,7 +21,7 @@ def sat_add8(c, p):
 
 
 def build():
-    m = Netlist("sat_mac4", with_clock=False, with_reset=False)
+    m = SpireIR("sat_mac4", with_clock=False, with_reset=False)
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     c = m.input(UInt(8), "c")

@@ -169,11 +169,9 @@ def test_mmac_core_vector_simulation() -> None:
     )
 
     core = build_matmul_accumulate(cfg=core_cfg, signed_io_type=False)
-    module = core.module
-    
-    
+
     # just for testing
-    sim = Simulator(core.module)
+    sim = Simulator(core.ir)
     a_vals = EncodingModel(encoding).get_uniform_sample_np(a_width, size=(dim_m, dim_k))
     b_vals = EncodingModel(encoding).get_uniform_sample_np(b_width, size=(dim_k, dim_n))
     c_vals = EncodingModel(encoding).get_uniform_sample_np(c_width, size=(dim_m, dim_n))
@@ -213,9 +211,9 @@ def test_mmac_core_vector_simulation() -> None:
     
 
     sim_result = run_component_with_vectors(
-        module.to_component(),
+        core.component,
         vectors,
-        module_name=module.name,
+        module_name=core.ir.name,
         decoder=None,
         tb_from_data=True,
         worker_path=worker_path,

@@ -4,18 +4,18 @@ from pathlib import Path
 import pytest
 
 from spire.expr import UInt
-from spire.component import Netlist as Module
-from spire.verilog_testbench import VerilogTestbenchSimulator
+from spire.ir import SpireIR
+from spire.verilog_testbench import TestbenchGenSimulator
 
 
 def build_accumulator():
-    m = Module("Mac32", with_clock=True, with_reset=True)
+    m = SpireIR("Mac32", with_clock=True, with_reset=True)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     acc = m.reg(UInt(8), "acc", init=0)
     out = m.output(UInt(8), "out")
 
-    acc.next = acc + a + b
+    acc <<= acc + a + b
     out <<= acc
     return m, a, b, acc, out
 
@@ -23,12 +23,11 @@ def build_accumulator():
 def test_verilog_testbench_basic_sequence(tmp_path: Path):
     m, a, b, acc, _ = build_accumulator()
 
-    tb = VerilogTestbenchSimulator(m, clock_period=10.0, eval_delay=1.0)
+    tb = TestbenchGenSimulator(m, clock_period=10.0, eval_delay=1.0)
     tb.reset(True)
     tb.step()  # capture reset behaviour
     tb.deassert_reset()
-    #tb.set(a, 1)
-    tb.set()
+    tb.set(a, 1)
     tb.set(b, 2)
     tb.eval()
     tb.step()
@@ -36,7 +35,7 @@ def test_verilog_testbench_basic_sequence(tmp_path: Path):
     tb.eval()
 
     out_path = tmp_path / "mac_tb.v"
-    tb.write_testbench(out_path)
+    tb.to_testbench_file(out_path)
     text = out_path.read_text()
 
     assert "module Mac32_tb" in text
@@ -53,14 +52,14 @@ def test_verilog_testbench_basic_sequence(tmp_path: Path):
     verilog_path.write_text(str_m)
 
 def test_verilog_testbench_requires_events(tmp_path):
-    m = Module("Comb", with_clock=False, with_reset=False)
+    m = SpireIR("Comb", with_clock=False, with_reset=False)
     a = m.input(UInt(4), "a")
     y = m.output(UInt(4), "y")
     y <<= a
 
-    tb = VerilogTestbenchSimulator(m)
+    tb = TestbenchGenSimulator(m)
     with pytest.raises(RuntimeError):
-        tb.write_testbench(tmp_path / "comb_tb.v")
+        tb.to_testbench_file(tmp_path / "comb_tb.v")
 
     with pytest.raises(RuntimeError):
         tb.step()

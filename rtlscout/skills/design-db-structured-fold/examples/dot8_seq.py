@@ -76,4 +76,4 @@ class Dot8Seq(Component):
 
 
 def build():
-    return Dot8Seq().to_netlist("dot8_seq", with_clock=True, with_reset=True)
+    return Dot8Seq().to_ir("dot8_seq", with_clock=True, with_reset=True)

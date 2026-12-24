@@ -29,7 +29,6 @@ from spire.arithmetic.int_multipliers.eval.multiplier_stage_options_demo_lib imp
 
 from rtlscout.tech_eval.ppa_extract.core.ppa_extraction import get_ppa, remove_worker_path
 from spire.expr import reset_shared_cache
-from spire.helpers import  refactor_module_to_aig
 
 CASE_MULTIPLIER = "multiplier"
 CASE_ENCODER = "encoder"
@@ -194,7 +193,6 @@ def _run_case(
         raise ValueError(f"Unknown case type: {case.case_type}")
     
     # optional    
-    #comp = refactor_module_to_aig(comp.to_netlist(), optimize=True).to_component()
 
     ppa_results = []
     powers = []

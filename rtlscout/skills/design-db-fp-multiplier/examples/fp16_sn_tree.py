@@ -2,7 +2,7 @@
 compressor tree — a `Fold` of 3:2 compressions over the partial-product bit-heap (the `design-db-structured-fold`
 recipe). The heap's leaves are the raw fraction bits `a[i]`, `b[j]` and the hidden bits `hA`, `hB` ("exponent field
 non-zero"), so every leaf is a function of the input ports alone. Everything else is `FpMulSN.elaborate`.
-`build()` returns the Netlist."""
+`build()` returns the SpireIR."""
 from spire.arithmetic.floating_point.float_mult_sn import FpMulSN
 from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
 from spire.expr import cat
@@ -74,4 +74,4 @@ class FpMulSNTree(FpMulSN):
 
 
 def build():
-    return FpMulSNTree(5, 10).to_netlist("fp16_sn", with_clock=False, with_reset=False)
+    return FpMulSNTree(5, 10).to_ir("fp16_sn", with_clock=False, with_reset=False)

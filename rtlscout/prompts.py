@@ -17,7 +17,7 @@ from rtlscout.evaluation import SPIREHDL_VERILOG_OUTPUT, AMARANTH_VERILOG_OUTPUT
 # ---------------------------------------------------------------------------
 
 # The Spire prompts quote spire-hdl's documentation, example scripts and sources. rtlscout.paths finds them inside
-# the installed spire package (spire-hdl >= 0.4.1) or in a source tree (the deps/spire-hdl submodule of a checkout
+# the installed spire package or in a source tree (the deps/spire-hdl submodule of a checkout
 # wherever it is mounted, RTLSCOUT_SPIRE_HDL_DIR, an editable install). Without either, the Verilog and Amaranth
 # prompts still build and the Spire ones raise (require_spire_sources).
 _SPIRE_DOCS = paths.spire_docs_dir()

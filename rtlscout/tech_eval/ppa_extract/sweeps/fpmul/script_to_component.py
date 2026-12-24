@@ -208,14 +208,14 @@ def _find_class_def(tree: ast.Module) -> Tuple[Optional[str], bool]:
 
 def _stmt_elaborates(node: ast.stmt, cls_name: str) -> bool:
     """True for top-level statements that would elaborate or write files on
-    import (``m = Cls(...).to_module(...)``, ``m.to_verilog_file(...)``)."""
+    import (``m = Cls(...).to_ir(...)``, ``m.to_verilog_file(...)``)."""
     for sub in ast.walk(node):
         if isinstance(sub, ast.Call):
             f = sub.func
             if isinstance(f, ast.Name) and f.id == cls_name:
                 return True
             if isinstance(f, ast.Attribute) and f.attr in (
-                    "to_module", "to_netlist", "to_verilog", "to_verilog_file"):
+                    "to_ir", "to_verilog", "to_verilog_file"):
                 return True
     return False
 
